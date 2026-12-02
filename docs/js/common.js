@@ -10,7 +10,7 @@ const API = {
     return data;
   }
 };
-const SANTOS = { center: [-23.965, -46.305], zoom: 13 };
+const SANTOS = { center: [-23.9615, -46.2920], zoom: 16 };
 function addSatellite(map) {
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
     maxNativeZoom: 18, maxZoom: 21, attribution: 'Tiles © Esri — Maxar, Earthstar Geographics'
