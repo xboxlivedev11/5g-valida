@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<title>Admin – Mapa de calor 5G</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="ad">
+<div id="login" class="login">
+  <h1>Admin · Teste 5G</h1>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN">
+  <button class="btn pri" id="go" style="width:100%">Entrar</button>
+  <div class="err" id="lerr"></div>
+</div>
+<div id="app" hidden>
+<header><h1>Admin · Teste 5G</h1><a href="index.html" style="font-size:13px">Tela do operador</a>
+  <div class="tabs"><span class="tab sel" data-t="map">Mapa</span><span class="tab" data-t="data">Dados</span><span class="tab" data-t="zones">Zonas</span><span class="tab" id="out">Sair</span></div></header>
+<div class="wrap">
+  <div class="filters" id="filters">
+    <select id="fz"><option value="">Todas as zonas</option></select>
+    <select id="fd"><option value="">Todos dispositivos</option><option value="phone">Celular</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option></select>
+    <select id="fq"><option value="">Toda qualidade</option><option value="green">Bom</option><option value="yellow">Moderado</option><option value="red">Ruim</option></select>
+    <select id="fh"><option value="">Qualquer horário</option><option value="0-6">00–06h</option><option value="6-12">06–12h</option><option value="12-18">12–18h</option><option value="18-24">18–24h</option></select>
+    <select id="fp"><option value="">Todo período</option><option value="1">Últimas 24h</option><option value="7">7 dias</option><option value="30">30 dias</option></select>
+    <button class="btn sm" id="refresh">Atualizar</button>
+  </div>
+  <div class="stats" id="stats"></div>
+  <section id="t-map">
+    <div class="legend"><span><i class="dot" style="background:#1a9c4a"></i>Bom (≥100 Mbps, ≤50 ms)</span><span><i class="dot" style="background:#e0a800"></i>Moderado (≥30 Mbps, ≤100 ms)</span><span><i class="dot" style="background:#d62828"></i>Ruim / zona morta</span></div>
+    <div id="amap"></div>
+  </section>
+  <section id="t-data" hidden>
+    <h2>Por zona</h2><div class="tw" id="byzone"></div>
+    <h2>Por dispositivo</h2><div class="tw" id="bydev"></div>
+    <h2>Por hora do dia</h2><div class="tw" id="byhour"></div>
+    <h2>Testes</h2><div class="tw" id="list"></div>
+  </section>
+  <section id="t-zones" hidden>
+    <h2>Zonas / espaços</h2>
+    <div class="row"><input class="field" id="znew" placeholder="Nova zona (ex.: Ponto 3)" maxlength="60"><button class="btn pri" id="zadd">Adicionar</button></div>
+    <div class="err" id="zerr"></div>
+    <div class="tw" id="zlist"></div>
+  </section>
+</div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="js/common.js"></script>
+<script src="js/admin.js"></script>
+</body>
+</html>

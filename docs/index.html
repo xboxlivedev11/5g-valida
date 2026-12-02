@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light only">
+<meta name="theme-color" content="#ffffff">
+<title>Teste 5G – Terminal Santos/Guarujá</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="op">
+<header><h1>Teste 5G · Terminal</h1><a href="admin.html" style="font-size:12px;color:#5b6575">Admin</a></header>
+<div class="metrics">
+  <div class="metric" id="m-ping"><b>–</b><span>Ping ms</span></div>
+  <div class="metric" id="m-jitter"><b>–</b><span>Jitter ms</span></div>
+  <div class="metric" id="m-down"><b>–</b><span>Down Mbps</span></div>
+  <div class="metric" id="m-up"><b>–</b><span>Up Mbps</span></div>
+</div>
+<div class="bar"><i id="prog"></i></div>
+<div class="status" id="status">Iniciando teste…</div>
+<div class="where"><strong>Onde você está?</strong><button class="btn" id="skip">Pular</button></div>
+<div class="chips" id="chips"></div>
+<div id="map"></div>
+<div class="actions">
+  <div class="hint" id="hint">Escolha a zona e/ou toque no mapa</div>
+  <button class="btn pri" id="confirm" disabled>Confirmar</button>
+</div>
+<div class="done" id="done">
+  <div class="ok">✓</div><h1>Teste enviado!</h1>
+  <div class="sum" id="sum"></div>
+  <button class="btn pri" id="again" style="min-width:220px">Fazer outro teste</button>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="js/common.js"></script>
+<script src="js/operator.js"></script>
+</body>
+</html>
