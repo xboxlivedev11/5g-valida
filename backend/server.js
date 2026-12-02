@@ -145,7 +145,7 @@ app.post('/api/results', (req, res) => {
     lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
     deviceType: ['phone', 'tablet', 'desktop'].includes(b.deviceType) ? b.deviceType : 'desktop',
     userAgent: str(b.userAgent, 300), screen: str(b.screen, 30),
-    connection: str(b.connection, 20),
+    connection: str(b.connection, 20), target: str(b.target, 20),
   };
   db.results.push(r); save(); res.json({ ok: true, id: r.id });
 });

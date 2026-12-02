@@ -15,7 +15,14 @@ function resetState() {
 
 // ---------- speed test ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const hdr = { 'ngrok-skip-browser-warning': 'true' };
+// Speed targets: Cloudflare edge (default) or own backend (fallback). Custom headers only for own backend (avoids CORS preflight on Cloudflare).
+const CF = 'https://speed.cloudflare.com';
+let T = { name: 'cloudflare', hdr: {}, ping: () => `${CF}/__down?bytes=0&_=${Math.random()}`, down: b => `${CF}/__down?bytes=${b}&_=${Math.random()}`, up: () => `${CF}/__up?_=${Math.random()}` };
+const OWN = { name: 'backend', hdr: { 'ngrok-skip-browser-warning': 'true' }, ping: () => `${APP_CONFIG.API_BASE}/api/ping?_=${Math.random()}`, down: b => `${APP_CONFIG.API_BASE}/api/download?bytes=${b}&_=${Math.random()}`, up: () => `${APP_CONFIG.API_BASE}/api/upload?_=${Math.random()}` };
+async function pickTarget() {
+  try { const c = new AbortController(); setTimeout(() => c.abort(), 4000); const r = await fetch(T.ping(), { cache: 'no-store', signal: c.signal }); if (!r.ok) throw 0; }
+  catch (e) { T = OWN; }
+}
 const setM = (k, v, d = 0) => { $('m-' + k).firstElementChild.textContent = v == null ? '–' : v.toFixed(d); };
 const act = k => ['ping', 'jitter', 'down', 'up'].forEach(x => $('m-' + x).classList.toggle('active', x === k));
 
@@ -23,7 +30,7 @@ async function measurePing(s) {
   const t = [];
   for (let i = 0; i < 13; i++) {
     const a = performance.now();
-    try { await fetch(`${APP_CONFIG.API_BASE}/api/ping?_=${Math.random()}`, { headers: hdr, cache: 'no-store' }).then(r => r.arrayBuffer()); }
+    try { await fetch(T.ping(), { headers: T.hdr, cache: 'no-store' }).then(r => r.arrayBuffer()); }
     catch (e) { continue; }
     if (i > 0) t.push(performance.now() - a); // first = connection warm-up
     $('prog').style.width = (i / 13 * 20) + '%';
@@ -57,14 +64,14 @@ async function timedTransfer(worker, { streams, maxMs, capBytes, warmMs, onTick 
 }
 
 async function measureDown(s) {
-  const CH = 6 * 1024 * 1024;
+  const CH = 10 * 1024 * 1024;
   s.download = await timedTransfer(async (add, ctrl, isStop) => {
     while (!isStop()) {
-      const r = await fetch(`${APP_CONFIG.API_BASE}/api/download?bytes=${CH}&_=${Math.random()}`, { headers: hdr, cache: 'no-store', signal: ctrl.signal });
+      const r = await fetch(T.down(CH), { headers: T.hdr, cache: 'no-store', signal: ctrl.signal });
       const rd = r.body.getReader();
       for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); }
     }
-  }, { streams: 4, maxMs: 6000, capBytes: 36 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('down', v, 1); $('prog').style.width = (20 + p * 40) + '%'; } });
+  }, { streams: 4, maxMs: 6000, capBytes: 80 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('down', v, 1); $('prog').style.width = (20 + p * 40) + '%'; } });
   setM('down', s.download, 1);
 }
 
@@ -75,21 +82,21 @@ async function measureUp(s) {
     const send = () => {
       if (isStop()) return resolve();
       const x = new XMLHttpRequest(); let last = 0;
-      x.open('POST', `${APP_CONFIG.API_BASE}/api/upload?_=${Math.random()}`);
-      x.setRequestHeader('ngrok-skip-browser-warning', 'true');
+      x.open('POST', T.up());
+      for (const k in T.hdr) x.setRequestHeader(k, T.hdr[k]);
       x.upload.onprogress = e => { add(e.loaded - last); last = e.loaded; };
       x.onload = send; x.onerror = () => resolve();
       ctrl.signal.addEventListener('abort', () => { x.abort(); resolve(); });
       x.send(upBlob);
     };
     send();
-  }), { streams: 3, maxMs: 6000, capBytes: 18 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('up', v, 1); $('prog').style.width = (60 + p * 40) + '%'; } });
+  }), { streams: 3, maxMs: 6000, capBytes: 40 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('up', v, 1); $('prog').style.width = (60 + p * 40) + '%'; } });
   setM('up', s.upload, 1);
 }
 
 async function runTest(s) {
   try {
-    act('ping'); $('status').textContent = 'Medindo ping e jitter…'; await measurePing(s);
+    act('ping'); $('status').textContent = 'Medindo ping e jitter…'; await pickTarget(); await measurePing(s);
     if (s.run !== state.run) return;
     act('down'); $('status').textContent = 'Medindo download…'; await measureDown(s);
     if (s.run !== state.run) return;
@@ -159,7 +166,7 @@ async function maybeSubmit() {
   s.submitted = true;
   const body = { ping: s.ping, jitter: s.jitter, download: s.download, upload: s.upload, zoneId: s.zoneId, lat: s.lat, lng: s.lng,
     deviceType: deviceType(), userAgent: navigator.userAgent, screen: `${screen.width}x${screen.height}@${window.devicePixelRatio}`,
-    connection: navigator.connection?.effectiveType || null };
+    connection: navigator.connection?.effectiveType || null, target: T.name };
   const f = n => n == null ? '–' : n.toFixed(1);
   let msg = '';
   for (let i = 0; i < 3; i++) {
