@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let pin = sessionStorage.getItem('pin') || '', results = [], zones = [], map, layer;
+const TGT = { cloudflare: 'Cloudflare', backend: 'Túnel ngrok' };
 const DEV = { phone: 'Celular', tablet: 'Tablet', desktop: 'Desktop' };
 const f1 = n => n == null ? '–' : n.toFixed(1);
 const fdt = s => new Date(s).toLocaleString('pt-BR');
@@ -23,7 +24,7 @@ document.querySelectorAll('.tab[data-t]').forEach(t => t.onclick = () => {
 async function init() {
   map = L.map('amap', { center: SANTOS.center, zoom: SANTOS.zoom, maxZoom: 21 });
   addSatellite(map); layer = L.layerGroup().addTo(map);
-  ['fz', 'fd', 'fq', 'fh', 'fp'].forEach(i => $(i).onchange = render);
+  ['fz', 'fd', 'ft', 'fq', 'fh', 'fp'].forEach(i => $(i).onchange = render);
   $('refresh').onclick = load;
   await load();
 }
@@ -37,10 +38,11 @@ async function load() {
   render(); renderZones();
 }
 function filtered() {
-  const z = $('fz').value, d = $('fd').value, q = $('fq').value, h = $('fh').value, p = $('fp').value;
+  const z = $('fz').value, d = $('fd').value, t = $('ft').value, q = $('fq').value, h = $('fh').value, p = $('fp').value;
   return results.filter(r => {
     if (z === 'none' ? r.zoneId != null : z && String(r.zoneId) !== z) return false;
     if (d && r.deviceType !== d) return false;
+    if (t && r.target !== t) return false;
     if (q && quality(r) !== q) return false;
     if (h) { const [a, b] = h.split('-').map(Number), hr = new Date(r.ts).getHours(); if (hr < a || hr >= b) return false; }
     if (p && Date.now() - new Date(r.ts) > p * 864e5) return false;
@@ -59,7 +61,7 @@ function render() {
     const col = QCOLOR[quality(r)], ll = [r.lat, r.lng]; pts.push(ll);
     L.circle(ll, { radius: 22, stroke: false, fillColor: col, fillOpacity: .28, interactive: false }).addTo(layer);
     L.circleMarker(ll, { radius: 8, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).addTo(layer)
-      .bindPopup(`<b style="color:${col}">${QLABEL[quality(r)]}</b> · ${esc(r.zoneName || 'sem zona')}<br>↓ ${f1(r.download)} Mbps · ↑ ${f1(r.upload)} Mbps<br>Ping ${f1(r.ping)} ms · Jitter ${f1(r.jitter)} ms<br>${esc(DEV[r.deviceType])} · ${esc(r.screen || '')} ${r.connection ? '· ' + esc(r.connection) : ''}<br><small>${fdt(r.ts)}</small>`);
+      .bindPopup(`<b style="color:${col}">${QLABEL[quality(r)]}</b> · ${esc(r.zoneName || 'sem zona')}<br>↓ ${f1(r.download)} Mbps · ↑ ${f1(r.upload)} Mbps<br>Ping ${f1(r.ping)} ms · Jitter ${f1(r.jitter)} ms<br>${esc(DEV[r.deviceType])} · ${esc(r.screen || '')} ${r.connection ? '· ' + esc(r.connection) : ''}<br>Servidor: ${esc(TGT[r.target] || 'n/d')}<br><small>${fdt(r.ts)}</small>`);
   });
   if (pts.length && !render.fitted) { map.fitBounds(pts, { padding: [40, 40], maxZoom: 18 }); render.fitted = true; }
   // tables
@@ -74,8 +76,8 @@ function render() {
   $('byzone').innerHTML = group(r => r.zoneName || '(sem zona)', 'Zona');
   $('bydev').innerHTML = group(r => DEV[r.deviceType], 'Dispositivo');
   $('byhour').innerHTML = group(r => String(new Date(r.ts).getHours()).padStart(2, '0') + 'h', 'Hora');
-  $('list').innerHTML = `<table><tr><th>Quando</th><th>Zona</th><th>Qual.</th><th>↓</th><th>↑</th><th>Ping</th><th>Jitter</th><th>Disp.</th><th>Pin</th><th></th></tr>` +
-    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${esc(DEV[r.deviceType])}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
+  $('list').innerHTML = `<table><tr><th>Quando</th><th>Zona</th><th>Qual.</th><th>↓</th><th>↑</th><th>Ping</th><th>Jitter</th><th>Disp.</th><th>Servidor</th><th>Pin</th><th></th></tr>` +
+    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${esc(DEV[r.deviceType])}</td><td>${r.target === 'backend' ? '<b style="color:#8a5a00">⚠ ngrok</b>' : esc(TGT[r.target] || 'n/d')}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('Excluir este teste?')) { await API.req('DELETE', '/api/results/' + b.dataset.del, undefined, pin); load(); } });
 }
 function renderZones() {

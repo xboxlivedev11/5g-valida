@@ -22,6 +22,8 @@ const OWN = { name: 'backend', hdr: { 'ngrok-skip-browser-warning': 'true' }, pi
 async function pickTarget() {
   try { const c = new AbortController(); setTimeout(() => c.abort(), 4000); const r = await fetch(T.ping(), { cache: 'no-store', signal: c.signal }); if (!r.ok) throw 0; }
   catch (e) { T = OWN; }
+  const b = $('target'); b.hidden = false; b.className = 'tgt ' + T.name;
+  b.textContent = T.name === 'cloudflare' ? 'Servidor: Cloudflare' : '⚠ Servidor: túnel ngrok (fallback)';
 }
 const setM = (k, v, d = 0) => { $('m-' + k).firstElementChild.textContent = v == null ? '–' : v.toFixed(d); };
 const act = k => ['ping', 'jitter', 'down', 'up'].forEach(x => $('m-' + x).classList.toggle('active', x === k));
@@ -173,7 +175,7 @@ async function maybeSubmit() {
     try { await API.req('POST', '/api/results', body); msg = ''; break; } catch (e) { msg = 'Não foi possível salvar: ' + e.message; await sleep(1000); }
   }
   const q = quality(s);
-  $('sum').innerHTML = `<b style="color:${QCOLOR[q]}">${QLABEL[q]}</b><br>Ping ${f(s.ping)} ms · Jitter ${f(s.jitter)} ms<br>↓ ${f(s.download)} Mbps · ↑ ${f(s.upload)} Mbps` + (msg ? `<br><span style="color:#b00020">${esc(msg)}</span>` : '');
+  $('sum').innerHTML = `<b style="color:${QCOLOR[q]}">${QLABEL[q]}</b><br>Servidor: ${T.name === 'cloudflare' ? 'Cloudflare' : 'túnel ngrok (fallback)'}<br>Ping ${f(s.ping)} ms · Jitter ${f(s.jitter)} ms<br>↓ ${f(s.download)} Mbps · ↑ ${f(s.upload)} Mbps` + (msg ? `<br><span style="color:#b00020">${esc(msg)}</span>` : '');
   $('done').classList.add('show');
 }
 $('again').onclick = () => { $('done').classList.remove('show'); resetState(); };
