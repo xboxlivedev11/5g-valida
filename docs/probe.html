@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark only">
+<meta name="theme-color" content="#0d1117">
+<title>Sonda 5G 24/7</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="pr">
+<div id="setup" class="psetup" hidden>
+  <h1>Sonda 5G 24/7</h1>
+  <p>Este aparelho vai testar a rede a cada minuto, sem parar. Deixe-o parado, carregando, com a tela ligada e esta página aberta.</p>
+  <label>Nome da sonda<input class="field" id="pname" maxlength="60" placeholder="ex.: Sonda Armazém"></label>
+  <label>Zona<select class="field" id="pzone"><option value="">(sem zona)</option></select></label>
+  <label>Chave da sonda<input class="field" id="pkey" autocomplete="off" placeholder="vem no link do admin"></label>
+  <button class="btn pri" id="pstart" style="width:100%">Iniciar sonda</button>
+  <div class="err" id="perr"></div>
+</div>
+<div id="run" hidden>
+  <div class="pbig" id="pstate">…</div>
+  <div class="pgrid">
+    <div><b id="p-rtt">–</b><span>Ping ms</span></div>
+    <div><b id="p-loss">–</b><span>Perda %</span></div>
+    <div><b id="p-dl">–</b><span>↓ Mbps</span></div>
+    <div><b id="p-ul">–</b><span>↑ Mbps</span></div>
+  </div>
+  <div class="pwarn" id="pwarn" hidden></div>
+  <ul class="pinfo">
+    <li>Sonda: <b id="i-name"></b></li>
+    <li>Hoje: <b id="i-today">–</b></li>
+    <li>Última medição: <b id="i-last">–</b></li>
+    <li>Último teste de velocidade: <b id="i-speed">–</b></li>
+    <li>Aguardando envio: <b id="i-queue">0</b></li>
+    <li>Tela sempre ligada: <b id="i-wake">–</b></li>
+  </ul>
+  <div class="plog" id="plog"></div>
+  <button class="btn sm" id="pstop">Parar / reconfigurar</button>
+</div>
+<script src="config.js"></script>
+<script src="js/common.js"></script>
+<script src="js/speedtest.js"></script>
+<script src="js/probe.js"></script>
+</body>
+</html>

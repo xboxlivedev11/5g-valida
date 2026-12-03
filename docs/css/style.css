@@ -1,4 +1,5 @@
 :root { color-scheme: light only; --bg:#fff; --fg:#14213d; --mut:#5b6575; --line:#d8dee8; --pri:#0b5fff; --pri-d:#0848c4; --soft:#f3f6fb; }
+[hidden] { display:none !important; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin:0; background:#fff; color:var(--fg); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
 button, input, select { font:inherit; color:inherit; background:#fff; }
@@ -61,3 +62,19 @@ h2 { font-size:16px; margin:16px 0 8px; }
 .tgt { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:middle; }
 .tgt.cloudflare { background:#e6f4ea; color:#136c34; }
 .tgt.backend { background:#fff1d6; color:#8a5a00; border:1px solid #e0a800; }
+
+/* probe (24/7, dark to spare the always-on screen) */
+body.pr { background:#0d1117; color:#c9d1d9; padding:16px; }
+.pr .field { width:100%; background:#161b22; color:#c9d1d9; border:1px solid #30363d; border-radius:8px; padding:10px; margin:4px 0 12px; display:block; }
+.pr label { font-size:14px; color:#8b949e; }
+.pr .btn { background:#161b22; color:#c9d1d9; border-color:#30363d; }
+.pr .btn.pri { background:var(--pri); border-color:var(--pri); color:#fff; }
+.psetup { max-width:420px; margin:0 auto; }
+.pbig { font-size:44px; font-weight:800; text-align:center; padding:18px; border-radius:14px; margin-bottom:12px; }
+.pbig.up { background:#0f3d22; color:#56d364; } .pbig.down { background:#4a0d12; color:#ff7b72; }
+.pgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center; }
+.pgrid div { background:#161b22; border-radius:10px; padding:8px 4px; } .pgrid b { display:block; font-size:20px; } .pgrid span { font-size:11px; color:#8b949e; }
+.pwarn { background:#4a3b00; color:#f2cc60; border-radius:10px; padding:10px; margin-top:10px; font-weight:600; }
+.pinfo { list-style:none; padding:0; margin:12px 0; font-size:14px; line-height:1.8; }
+.plog { font:12px/1.5 ui-monospace,monospace; color:#8b949e; max-height:30vh; overflow:auto; margin-bottom:12px; white-space:pre; }
+.note { font-size:13px; color:var(--mut); max-width:900px; }

@@ -17,20 +17,20 @@
 </div>
 <div id="app" hidden>
 <header><h1>Admin · Teste 5G</h1><a href="index.html" style="font-size:13px">Tela do operador</a>
-  <div class="tabs"><span class="tab sel" data-t="map">Mapa</span><span class="tab" data-t="data">Dados</span><span class="tab" data-t="zones">Zonas</span><span class="tab" id="out">Sair</span></div></header>
+  <div class="tabs"><span class="tab sel" data-t="map">Mapa</span><span class="tab" data-t="data">Dados</span><span class="tab" data-t="avail">Disponibilidade</span><span class="tab" data-t="zones">Zonas</span><span class="tab" id="out">Sair</span></div></header>
 <div class="wrap">
   <div class="filters" id="filters">
     <select id="fz"><option value="">Todas as zonas</option></select>
     <select id="fd"><option value="">Todos dispositivos</option><option value="phone">Celular</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option></select>
     <select id="ft"><option value="">Todos servidores</option><option value="cloudflare">Cloudflare</option><option value="backend">Túnel ngrok (fallback)</option></select>
-    <select id="fq"><option value="">Toda qualidade</option><option value="green">Bom</option><option value="yellow">Moderado</option><option value="red">Ruim</option></select>
+    <select id="fq"><option value="">Toda qualidade</option><option value="green">OK</option><option value="yellow">Atenção</option><option value="red">Fora do contrato</option></select>
     <select id="fh"><option value="">Qualquer horário</option><option value="0-6">00–06h</option><option value="6-12">06–12h</option><option value="12-18">12–18h</option><option value="18-24">18–24h</option></select>
     <select id="fp"><option value="">Todo período</option><option value="1">Últimas 24h</option><option value="7">7 dias</option><option value="30">30 dias</option></select>
     <button class="btn sm" id="refresh">Atualizar</button>
   </div>
   <div class="stats" id="stats"></div>
   <section id="t-map">
-    <div class="legend"><span><i class="dot" style="background:#1a9c4a"></i>Bom (≥100 Mbps, ≤50 ms)</span><span><i class="dot" style="background:#e0a800"></i>Moderado (≥30 Mbps, ≤100 ms)</span><span><i class="dot" style="background:#d62828"></i>Ruim / zona morta</span></div>
+    <div class="legend"><span><i class="dot" style="background:#1a9c4a"></i>OK (≥30↓ / ≥6↑ Mbps, ping ≤50 ms, perda ≤1%)</span><span><i class="dot" style="background:#e0a800"></i>Atenção (dentro do contrato, mas ping &gt;50 ms ou perda &gt;1%)</span><span><i class="dot" style="background:#d62828"></i>Fora do contrato (&lt;30↓ ou &lt;6↑ Mbps, ou falha)</span></div>
     <div id="amap"></div>
   </section>
   <section id="t-data" hidden>
@@ -38,6 +38,17 @@
     <h2>Por dispositivo</h2><div class="tw" id="bydev"></div>
     <h2>Por hora do dia</h2><div class="tw" id="byhour"></div>
     <h2>Testes</h2><div class="tw" id="list"></div>
+  </section>
+  <section id="t-avail" hidden>
+    <div class="row"><select class="field" id="amonth"></select><select class="field" id="aprobe"></select><button class="btn sm" id="arefresh">Atualizar</button></div>
+    <div class="stats" id="astats"></div>
+    <p class="note">Disponibilidade = minutos com rede ÷ minutos medidos pela sonda. Um minuto só conta como <b>sem rede</b> se Cloudflare, Google e o backend falharem juntos. Minutos sem dados (sonda desligada/travada) não contam nem a favor nem contra — veja "Cobertura de dados".</p>
+    <h2>Quedas</h2><div class="tw" id="aout"></div>
+    <h2>Por dia</h2><div class="tw" id="aday"></div>
+    <h2>Sondas</h2><div class="tw" id="aprobes"></div>
+    <h2>Configurar sonda</h2>
+    <p class="note">No celular parado dentro da rede (SIM privado, Wi-Fi desligado, carregando): abra este link no Chrome, dê um nome e toque em "Iniciar sonda". Não precisa instalar app.</p>
+    <div class="row"><input class="field" id="alink" readonly style="flex:1;min-width:260px"><button class="btn sm" id="acopy">Copiar</button></div>
   </section>
   <section id="t-zones" hidden>
     <h2>Zonas / espaços</h2>
@@ -51,5 +62,6 @@
 <script src="config.js"></script>
 <script src="js/common.js"></script>
 <script src="js/admin.js"></script>
+<script src="js/avail.js"></script>
 </body>
 </html>

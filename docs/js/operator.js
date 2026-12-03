@@ -14,87 +14,31 @@ function resetState() {
   runTest(state);
 }
 
-// ---------- speed test ----------
+// ---------- speed test (engine in speedtest.js) ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-// Speed targets: Cloudflare edge (default) or own backend (fallback). Custom headers only for own backend (avoids CORS preflight on Cloudflare).
-const CF = 'https://speed.cloudflare.com';
-let T = { name: 'cloudflare', hdr: {}, ping: () => `${CF}/__down?bytes=0&_=${Math.random()}`, down: b => `${CF}/__down?bytes=${b}&_=${Math.random()}`, up: () => `${CF}/__up?_=${Math.random()}` };
-const OWN = { name: 'backend', hdr: { 'ngrok-skip-browser-warning': 'true' }, ping: () => `${APP_CONFIG.API_BASE}/api/ping?_=${Math.random()}`, down: b => `${APP_CONFIG.API_BASE}/api/download?bytes=${b}&_=${Math.random()}`, up: () => `${APP_CONFIG.API_BASE}/api/upload?_=${Math.random()}` };
+let T = ST.TARGETS.cloudflare;
 async function pickTarget() {
-  try { const c = new AbortController(); setTimeout(() => c.abort(), 4000); const r = await fetch(T.ping(), { cache: 'no-store', signal: c.signal }); if (!r.ok) throw 0; }
-  catch (e) { T = OWN; }
+  T = await ST.pickTarget();
   const b = $('target'); b.hidden = false; b.className = 'tgt ' + T.name;
   b.textContent = T.name === 'cloudflare' ? 'Servidor: Cloudflare' : '⚠ Servidor: túnel ngrok (fallback)';
+  if (ST.netInfo().netType === 'wifi') { b.className = 'tgt backend'; b.textContent += ' · ⚠ WI-FI LIGADO: desligue para testar o 5G'; }
 }
 const setM = (k, v, d = 0) => { $('m-' + k).firstElementChild.textContent = v == null ? '–' : v.toFixed(d); };
 const act = k => ['ping', 'jitter', 'down', 'up'].forEach(x => $('m-' + x).classList.toggle('active', x === k));
 
 async function measurePing(s) {
-  const t = [], N = 13; let lost = 0;
-  for (let i = 0; i < N; i++) {
-    const a = performance.now();
-    try { const c = new AbortController(), to = setTimeout(() => c.abort(), 3000); await fetch(T.ping(), { headers: T.hdr, cache: 'no-store', signal: c.signal }).then(r => r.arrayBuffer()); clearTimeout(to); }
-    catch (e) { lost++; s.loss = lost / N * 100; continue; }
-    s.loss = lost / N * 100;
-    if (i > 0) t.push(performance.now() - a); // first = connection warm-up
-    $('prog').style.width = (i / 13 * 20) + '%';
-  }
-  if (t.length < 3) throw new Error('sem conexão com o servidor');
-  const sorted = [...t].sort((a, b) => a - b);
-  s.ping = sorted[Math.floor(sorted.length / 2)];
-  let j = 0; for (let i = 1; i < t.length; i++) j += Math.abs(t[i] - t[i - 1]);
-  s.jitter = j / (t.length - 1);
+  const r = await ST.ping(T, 13, (i, n) => { $('prog').style.width = (i / n * 20) + '%'; });
+  s.loss = r.loss;
+  if (!r.ok) throw new Error('sem conexão com o servidor');
+  s.ping = r.ping; s.jitter = r.jitter;
   setM('ping', s.ping); setM('jitter', s.jitter, 1);
 }
-
-// generic timed multi-stream measurement
-async function timedTransfer(worker, { streams, maxMs, capBytes, warmMs, onTick }) {
-  let bytes = 0, b0 = 0, t0 = performance.now(), warmDone = false, stop = false;
-  const ctrl = new AbortController();
-  const add = n => { bytes += n; };
-  const tick = setInterval(() => {
-    const el = performance.now() - t0;
-    if (!warmDone && el >= warmMs) { warmDone = true; b0 = bytes; }
-    const rate = warmDone && el > warmMs + 200 ? (bytes - b0) * 8 / ((el - warmMs) / 1000) / 1e6 : (bytes * 8 / (el / 1000) / 1e6);
-    onTick(rate, Math.min(1, el / maxMs));
-    if (el >= maxMs || bytes >= capBytes) { stop = true; ctrl.abort(); }
-  }, 150);
-  const isStop = () => stop;
-  await Promise.all(Array.from({ length: streams }, () => worker(add, ctrl, isStop).catch(() => {})));
-  clearInterval(tick);
-  const el = performance.now() - t0;
-  if (warmDone && el > warmMs + 500) return (bytes - b0) * 8 / ((el - warmMs) / 1000) / 1e6;
-  return bytes * 8 / (el / 1000) / 1e6;
-}
-
 async function measureDown(s) {
-  const CH = 10 * 1024 * 1024;
-  s.download = await timedTransfer(async (add, ctrl, isStop) => {
-    while (!isStop()) {
-      const r = await fetch(T.down(CH), { headers: T.hdr, cache: 'no-store', signal: ctrl.signal });
-      const rd = r.body.getReader();
-      for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); }
-    }
-  }, { streams: 4, maxMs: 6000, capBytes: 80 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('down', v, 1); $('prog').style.width = (20 + p * 40) + '%'; } });
+  s.download = await ST.down(T, { onTick: (v, p) => { setM('down', v, 1); $('prog').style.width = (20 + p * 40) + '%'; } });
   setM('down', s.download, 1);
 }
-
-let upBlob;
 async function measureUp(s) {
-  if (!upBlob) { const a = new Uint8Array(3 * 1024 * 1024); for (let i = 0; i < a.length; i += 65536) crypto.getRandomValues(a.subarray(i, i + 65536)); upBlob = new Blob([a]); }
-  s.upload = await timedTransfer((add, ctrl, isStop) => new Promise(resolve => {
-    const send = () => {
-      if (isStop()) return resolve();
-      const x = new XMLHttpRequest(); let last = 0;
-      x.open('POST', T.up());
-      for (const k in T.hdr) x.setRequestHeader(k, T.hdr[k]);
-      x.upload.onprogress = e => { add(e.loaded - last); last = e.loaded; };
-      x.onload = send; x.onerror = () => resolve();
-      ctrl.signal.addEventListener('abort', () => { x.abort(); resolve(); });
-      x.send(upBlob);
-    };
-    send();
-  }), { streams: 3, maxMs: 6000, capBytes: 40 * 1024 * 1024, warmMs: 800, onTick: (v, p) => { setM('up', v, 1); $('prog').style.width = (60 + p * 40) + '%'; } });
+  s.upload = await ST.up(T, { onTick: (v, p) => { setM('up', v, 1); $('prog').style.width = (60 + p * 40) + '%'; } });
   setM('up', s.upload, 1);
 }
 
@@ -176,7 +120,7 @@ function bodyOf(s) {
   return { uid: s.uid, clientTs: s.clientTs, ping: s.ping, jitter: s.jitter, loss: s.loss, download: s.download, upload: s.upload,
     failed: s.failed, error: s.error, zoneId: s.zoneId, lat: s.lat, lng: s.lng,
     deviceType: deviceType(), userAgent: navigator.userAgent, screen: `${screen.width}x${screen.height}@${window.devicePixelRatio}`,
-    connection: navigator.connection?.effectiveType || null, target: T.name };
+    ...ST.netInfo(), target: T.name };
 }
 function saveDraft(s) { localStorage.setItem(DKEY, JSON.stringify(bodyOf(s))); }
 function adoptDraft() { // a test from a previous page load that was never confirmed: keep it, without location

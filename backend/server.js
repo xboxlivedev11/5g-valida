@@ -54,7 +54,7 @@ app.use(cors({
     if (ALLOWED.includes(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
     cb(null, false);
   },
-  allowedHeaders: ['Content-Type', 'x-admin-pin', 'ngrok-skip-browser-warning'],
+  allowedHeaders: ['Content-Type', 'x-admin-pin', 'x-probe-key', 'ngrok-skip-browser-warning'],
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   maxAge: 600,
 }));
@@ -82,6 +82,50 @@ app.post('/api/upload', (req, res) => {
   req.on('data', c => { n += c.length; if (n > MAX_UL && !dead) { dead = true; res.status(413).end(); req.destroy(); } });
   req.on('end', () => { if (!dead) res.json({ received: n }); });
   req.on('error', () => {});
+});
+
+// ---- 24/7 availability probe ----
+// Samples (one per probe per minute) go to append-only monthly files data/probe/YYYY-MM.jsonl, not db.json.
+// Auth: own key (data/probe-key.txt), so the static phone never holds the admin PIN.
+const PROBE_DIR = path.join(path.dirname(DATA_FILE), 'probe');
+fs.mkdirSync(PROBE_DIR, { recursive: true });
+const KEY_FILE = path.join(path.dirname(DATA_FILE), 'probe-key.txt');
+const PROBE_KEY = process.env.PROBE_KEY || (fs.existsSync(KEY_FILE) ? fs.readFileSync(KEY_FILE, 'utf8').trim()
+  : (() => { const k = crypto.randomBytes(18).toString('base64url'); fs.writeFileSync(KEY_FILE, k); return k; })());
+db.probes = db.probes || {};
+const months = new Map(); // 'YYYY-MM' -> { rows: [], keys: Set }
+function month(m) {
+  if (!months.has(m)) {
+    const f = path.join(PROBE_DIR, m + '.jsonl'), rows = [], keys = new Set();
+    if (fs.existsSync(f)) for (const l of fs.readFileSync(f, 'utf8').split('\n')) { if (!l) continue; try { const s = JSON.parse(l); rows.push(s); keys.add(s.pid + '|' + s.t); } catch (_) {} }
+    months.set(m, { rows, keys });
+  }
+  return months.get(m);
+}
+const monthOf = sec => new Date(sec * 1000).toISOString().slice(0, 7);
+app.post('/api/probe', express.json({ limit: '1mb' }), (req, res) => {
+  const given = Buffer.from(String(req.get('x-probe-key') || '')), want = Buffer.from(PROBE_KEY);
+  if (!(given.length === want.length && crypto.timingSafeEqual(given, want))) return res.status(401).json({ error: 'Chave da sonda inválida' });
+  const b = req.body || {}, pid = str(b.pid, 64);
+  if (!pid || !Array.isArray(b.samples)) return res.status(400).json({ error: 'pid/samples' });
+  const now = Date.now() / 1000, lines = {};
+  let added = 0;
+  for (const x of b.samples.slice(0, 2000)) {
+    const t = Math.floor(Number(x.t) / 60) * 60;
+    if (!Number.isFinite(t) || t > now + 300 || t < now - 60 * 864e2) continue;
+    const m = monthOf(t), mm = month(m), k = pid + '|' + t;
+    if (mm.keys.has(k)) continue;
+    const s = { pid, t, ok: x.ok === true, cf: x.cf === true, gg: x.gg === true, be: x.be === true,
+      rtt: num(x.rtt, 0, 60000), jit: num(x.jit, 0, 60000), loss: num(x.loss, 0, 100), dl: num(x.dl, 0, 100000), ul: num(x.ul, 0, 100000),
+      nt: str(x.nt, 20), ec: str(x.ec, 20), err: str(x.err, 120) };
+    mm.keys.add(k); mm.rows.push(s); (lines[m] = lines[m] || []).push(JSON.stringify(s)); added++;
+  }
+  for (const m in lines) fs.appendFileSync(path.join(PROBE_DIR, m + '.jsonl'), lines[m].join('\n') + '\n');
+  const zone = db.zones.find(z => z.id === +b.zoneId);
+  db.probes[pid] = { name: cleanName(b.name) || pid.slice(0, 8), zoneId: zone ? zone.id : null, zoneName: zone ? zone.name : null,
+    lastSeen: new Date().toISOString(), ua: str(b.userAgent, 300) };
+  save();
+  res.json({ ok: true, added });
 });
 
 app.use(express.json({ limit: '20kb' }));
@@ -130,7 +174,7 @@ app.delete('/api/zones/:id', admin, (req, res) => {
 });
 
 // results
-const num = (v, min, max) => { v = Number(v); return Number.isFinite(v) ? Math.min(Math.max(v, min), max) : null; };
+const num = (v, min, max) => { if (v == null || v === '' || typeof v === 'boolean') return null; v = Number(v); return Number.isFinite(v) ? Math.min(Math.max(v, min), max) : null; };
 const str = (v, n) => (v == null ? null : String(v).slice(0, n));
 app.post('/api/results', (req, res) => {
   const b = req.body || {};
@@ -151,7 +195,7 @@ app.post('/api/results', (req, res) => {
     lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
     deviceType: ['phone', 'tablet', 'desktop'].includes(b.deviceType) ? b.deviceType : 'desktop',
     userAgent: str(b.userAgent, 300), screen: str(b.screen, 30),
-    connection: str(b.connection, 20), target: str(b.target, 20),
+    connection: str(b.connection, 20), netType: str(b.netType, 20), target: str(b.target, 20),
   };
   db.results.push(r); save(); res.json({ ok: true, id: r.id });
 });
@@ -161,7 +205,20 @@ app.delete('/api/results/:id', admin, (req, res) => {
   if (i < 0) return res.status(404).json({ error: 'Não encontrado' });
   db.results.splice(i, 1); save(); res.json({ ok: true });
 });
-app.get('/api/auth', admin, (req, res) => res.json({ ok: true }));
+app.get('/api/probe/key', admin, (req, res) => res.json({ key: PROBE_KEY }));
+app.get('/api/probe/samples', admin, (req, res) => {
+  const now = Date.now() / 1000;
+  const from = Math.floor((Date.parse(req.query.from) || (now - 31 * 864e2) * 1000) / 1000), to = Math.floor((Date.parse(req.query.to) || now * 1000) / 1000);
+  const out = [];
+  for (let d = new Date(from * 1000); d <= new Date(to * 1000 + 31 * 864e5); d.setUTCMonth(d.getUTCMonth() + 1, 1)) {
+    const m = d.toISOString().slice(0, 7);
+    if (m > monthOf(to)) break;
+    for (const s of month(m).rows) if (s.t >= from && s.t <= to) out.push(s);
+  }
+  out.sort((a, b) => a.t - b.t);
+  res.json({ probes: db.probes, samples: out });
+});
+app.get('/api/auth', admin,(req, res) => res.json({ ok: true }));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // serve the static frontend locally too (same files that go to GitHub Pages)

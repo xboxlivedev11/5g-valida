@@ -16,9 +16,11 @@ $('pin').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
 $('out').onclick = () => { sessionStorage.removeItem('pin'); location.reload(); };
 document.querySelectorAll('.tab[data-t]').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab[data-t]').forEach(x => x.classList.toggle('sel', x === t));
-  ['map', 'data', 'zones'].forEach(k => $('t-' + k).hidden = k !== t.dataset.t);
-  $('filters').hidden = t.dataset.t === 'zones'; $('stats').hidden = t.dataset.t === 'zones';
+  ['map', 'data', 'avail', 'zones'].forEach(k => $('t-' + k).hidden = k !== t.dataset.t);
+  const own = t.dataset.t === 'zones' || t.dataset.t === 'avail';
+  $('filters').hidden = own; $('stats').hidden = own;
   if (t.dataset.t === 'map') setTimeout(() => map.invalidateSize(), 50);
+  if (t.dataset.t === 'avail') loadAvail();
 });
 
 async function init() {
@@ -56,7 +58,7 @@ function render() {
   $('stats').innerHTML = [['Testes', rs.length], ['Download médio', f1(avg(rs.map(r => r.download))) + ' Mbps'], ['Upload médio', f1(avg(rs.map(r => r.upload))) + ' Mbps'],
     ['Ping médio', f1(avg(rs.map(r => r.ping))) + ' ms'], ['Jitter médio', f1(avg(rs.map(r => r.jitter))) + ' ms'],
     ['Perda média', f1(avg(rs.map(r => r.loss))) + ' %'], ['Falhas', rs.filter(r => r.failed).length],
-    ['Bom', c.green], ['Moderado', c.yellow], ['Ruim', c.red]].map(([a, b]) => `<div class="stat"><b>${b}</b><span>${a}</span></div>`).join('');
+    ['OK', c.green], ['Atenção', c.yellow], ['Fora do contrato', c.red], ['% dentro do contrato', rs.length ? f1((c.green + c.yellow) / rs.length * 100) + ' %' : '–']].map(([a, b]) => `<div class="stat"><b>${b}</b><span>${a}</span></div>`).join('');
   // map
   layer.clearLayers(); const pts = [];
   rs.filter(r => r.lat != null).forEach(r => {
@@ -73,13 +75,13 @@ function render() {
       const g = a.filter(r => quality(r) === 'green').length, y = a.filter(r => quality(r) === 'yellow').length, rd = a.length - g - y;
       return `<tr><td>${esc(k)}</td><td>${a.length}</td><td>${a.filter(r => r.failed).length}</td><td>${f1(avg(a.map(r => r.download)))}</td><td>${f1(avg(a.map(r => r.upload)))}</td><td>${f1(avg(a.map(r => r.ping)))}</td><td>${f1(avg(a.map(r => r.jitter)))}</td><td>${f1(avg(a.map(r => r.loss)))}</td><td><span style="color:${QCOLOR.green}">${g}</span> / <span style="color:${QCOLOR.yellow}">${y}</span> / <span style="color:${QCOLOR.red}">${rd}</span></td></tr>`;
     }).join('');
-    return `<table><tr><th>${label}</th><th>Testes</th><th>Falhas</th><th>↓ Mbps</th><th>↑ Mbps</th><th>Ping ms</th><th>Jitter ms</th><th>Perda %</th><th>Bom / Mod / Ruim</th></tr>${rows || '<tr><td colspan=9>Sem dados</td></tr>'}</table>`;
+    return `<table><tr><th>${label}</th><th>Testes</th><th>Falhas</th><th>↓ Mbps</th><th>↑ Mbps</th><th>Ping ms</th><th>Jitter ms</th><th>Perda %</th><th>OK / Atenção / Fora</th></tr>${rows || '<tr><td colspan=9>Sem dados</td></tr>'}</table>`;
   };
   $('byzone').innerHTML = group(r => r.zoneName || '(sem zona)', 'Zona');
   $('bydev').innerHTML = group(r => DEV[r.deviceType], 'Dispositivo');
   $('byhour').innerHTML = group(r => String(new Date(r.ts).getHours()).padStart(2, '0') + 'h', 'Hora');
   $('list').innerHTML = `<table><tr><th>Quando</th><th>Zona</th><th>Qual.</th><th>↓</th><th>↑</th><th>Ping</th><th>Jitter</th><th>Perda</th><th>Disp.</th><th>Servidor</th><th>Pin</th><th></th></tr>` +
-    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td title="${esc(r.error || '')}"><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${r.failed ? '<b>FALHA</b>' : QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${f1(r.loss)}</td><td>${esc(DEV[r.deviceType])}</td><td>${r.target === 'backend' ? '<b style="color:#8a5a00">⚠ ngrok</b>' : esc(TGT[r.target] || 'n/d')}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
+    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td title="${esc(r.error || '')}"><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${r.failed ? '<b>FALHA</b>' : QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${f1(r.loss)}</td><td>${esc(DEV[r.deviceType])}${r.netType === 'wifi' ? ' <b style="color:#d62828">Wi-Fi!</b>' : ''}</td><td>${r.target === 'backend' ? '<b style="color:#8a5a00">⚠ ngrok</b>' : esc(TGT[r.target] || 'n/d')}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('Excluir este teste?')) { await API.req('DELETE', '/api/results/' + b.dataset.del, undefined, pin); load(); } });
 }
 function renderZones() {
