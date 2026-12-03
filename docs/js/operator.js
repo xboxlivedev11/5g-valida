@@ -3,7 +3,8 @@ const $ = id => document.getElementById(id);
 let state, map, marker, zones = [];
 
 function resetState() {
-  state = { ping: null, jitter: null, download: null, upload: null, finished: false, failed: false, decided: false, zoneId: null, lat: null, lng: null, submitted: false, run: Math.random() };
+  state = { ping: null, jitter: null, loss: null, download: null, upload: null, finished: false, failed: false, error: null, decided: false, zoneId: null, lat: null, lng: null, submitted: false, run: Math.random(),
+    uid: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)), clientTs: new Date().toISOString() };
   ['ping', 'jitter', 'down', 'up'].forEach(k => { $('m-' + k).firstElementChild.textContent = '–'; $('m-' + k).classList.remove('active'); });
   $('prog').style.width = '0'; $('status').textContent = 'Iniciando teste…';
   $('confirm').textContent = 'Confirmar'; $('skip').disabled = false;
@@ -29,11 +30,12 @@ const setM = (k, v, d = 0) => { $('m-' + k).firstElementChild.textContent = v ==
 const act = k => ['ping', 'jitter', 'down', 'up'].forEach(x => $('m-' + x).classList.toggle('active', x === k));
 
 async function measurePing(s) {
-  const t = [];
-  for (let i = 0; i < 13; i++) {
+  const t = [], N = 13; let lost = 0;
+  for (let i = 0; i < N; i++) {
     const a = performance.now();
-    try { await fetch(T.ping(), { headers: T.hdr, cache: 'no-store' }).then(r => r.arrayBuffer()); }
-    catch (e) { continue; }
+    try { const c = new AbortController(), to = setTimeout(() => c.abort(), 3000); await fetch(T.ping(), { headers: T.hdr, cache: 'no-store', signal: c.signal }).then(r => r.arrayBuffer()); clearTimeout(to); }
+    catch (e) { lost++; s.loss = lost / N * 100; continue; }
+    s.loss = lost / N * 100;
     if (i > 0) t.push(performance.now() - a); // first = connection warm-up
     $('prog').style.width = (i / 13 * 20) + '%';
   }
@@ -105,9 +107,11 @@ async function runTest(s) {
     act('up'); $('status').textContent = 'Medindo upload…'; await measureUp(s);
     $('status').textContent = 'Teste concluído ✓';
   } catch (e) {
-    s.failed = true; $('status').textContent = 'Falha no teste: ' + e.message;
+    s.failed = true; s.error = String(e.message || e).slice(0, 120); $('status').textContent = 'Falha no teste: ' + s.error;
   }
+  if (s.run !== state.run) return;
   act(null); $('prog').style.width = '100%'; s.finished = true;
+  saveDraft(s); // persisted now, so a test is never lost even if the operator closes the page without confirming
   updateConfirm(); maybeSubmit();
 }
 
@@ -162,24 +166,57 @@ function decide(withLocation) {
 $('skip').onclick = () => decide(false);
 $('confirm').onclick = () => decide(true);
 
+// ---------- offline-safe result queue ----------
+// Every finished test goes to localStorage first. A failed test (dead zone) usually can't be uploaded at that
+// moment, so it waits in the queue and is sent when the device is back online. The server dedupes by uid.
+const QKEY = 'pendingResults', DKEY = 'draftResult';
+const readQ = () => { try { return JSON.parse(localStorage.getItem(QKEY)) || []; } catch (e) { return []; } };
+const writeQ = q => localStorage.setItem(QKEY, JSON.stringify(q.slice(-500)));
+function bodyOf(s) {
+  return { uid: s.uid, clientTs: s.clientTs, ping: s.ping, jitter: s.jitter, loss: s.loss, download: s.download, upload: s.upload,
+    failed: s.failed, error: s.error, zoneId: s.zoneId, lat: s.lat, lng: s.lng,
+    deviceType: deviceType(), userAgent: navigator.userAgent, screen: `${screen.width}x${screen.height}@${window.devicePixelRatio}`,
+    connection: navigator.connection?.effectiveType || null, target: T.name };
+}
+function saveDraft(s) { localStorage.setItem(DKEY, JSON.stringify(bodyOf(s))); }
+function adoptDraft() { // a test from a previous page load that was never confirmed: keep it, without location
+  const d = localStorage.getItem(DKEY);
+  if (d) { try { const q = readQ(); q.push(JSON.parse(d)); writeQ(q); } catch (e) {} localStorage.removeItem(DKEY); }
+}
+let flushing = false;
+async function flushQueue() {
+  if (flushing) return; flushing = true;
+  try {
+    let q = readQ();
+    while (q.length) {
+      try { await API.req('POST', '/api/results', q[0]); } catch (e) { if (e.status >= 400 && e.status < 500) { /* rejected: drop */ } else break; }
+      q = readQ(); q.shift(); writeQ(q);
+    }
+  } finally { flushing = false; showPending(); }
+}
+function showPending() { const n = readQ().length; $('pending').hidden = !n; $('pending').textContent = `${n} teste(s) aguardando envio`; }
+window.addEventListener('online', flushQueue);
+setInterval(flushQueue, 30000);
+
 async function maybeSubmit() {
   const s = state;
   if (!s.finished || !s.decided || s.submitted) return;
   s.submitted = true;
-  const body = { ping: s.ping, jitter: s.jitter, download: s.download, upload: s.upload, zoneId: s.zoneId, lat: s.lat, lng: s.lng,
-    deviceType: deviceType(), userAgent: navigator.userAgent, screen: `${screen.width}x${screen.height}@${window.devicePixelRatio}`,
-    connection: navigator.connection?.effectiveType || null, target: T.name };
+  const q0 = readQ(); q0.push(bodyOf(s)); writeQ(q0); localStorage.removeItem(DKEY);
+  await flushQueue();
+  const queued = readQ().some(b => b.uid === s.uid);
   const f = n => n == null ? '–' : n.toFixed(1);
-  let msg = '';
-  for (let i = 0; i < 3; i++) {
-    try { await API.req('POST', '/api/results', body); msg = ''; break; } catch (e) { msg = 'Não foi possível salvar: ' + e.message; await sleep(1000); }
-  }
   const q = quality(s);
-  $('sum').innerHTML = `<b style="color:${QCOLOR[q]}">${QLABEL[q]}</b><br>Servidor: ${T.name === 'cloudflare' ? 'Cloudflare' : 'túnel ngrok (fallback)'}<br>Ping ${f(s.ping)} ms · Jitter ${f(s.jitter)} ms<br>↓ ${f(s.download)} Mbps · ↑ ${f(s.upload)} Mbps` + (msg ? `<br><span style="color:#b00020">${esc(msg)}</span>` : '');
+  $('sum').innerHTML = `<b style="color:${QCOLOR[q]}">${s.failed ? 'FALHA' : QLABEL[q]}</b>` + (s.error ? ` — ${esc(s.error)}` : '') +
+    `<br>Servidor: ${T.name === 'cloudflare' ? 'Cloudflare' : 'túnel ngrok (fallback)'}<br>Ping ${f(s.ping)} ms · Jitter ${f(s.jitter)} ms · Perda ${f(s.loss)}%<br>↓ ${f(s.download)} Mbps · ↑ ${f(s.upload)} Mbps` +
+    (queued ? `<br><span style="color:#8a5a00">Sem conexão para enviar — salvo no aparelho, será enviado automaticamente.</span>` : '');
+  $('done').querySelector('h1').textContent = queued ? 'Teste salvo' : 'Teste enviado!';
   $('done').classList.add('show');
 }
 $('again').onclick = () => { $('done').classList.remove('show'); resetState(); };
 
 initMap();
+adoptDraft();
 resetState();
 loadZones();
+flushQueue();

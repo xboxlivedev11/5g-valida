@@ -18,6 +18,7 @@ function addSatellite(map) {
 }
 // quality: green = strong 5G, yellow = moderate, red = poor
 function quality(r) {
+  if (r.failed) return 'red';
   if (r.download == null || r.download < 5 || r.ping == null || r.ping > 200) return 'red';
   if (r.download >= 100 && r.ping <= 50) return 'green';
   if (r.download >= 30 && r.ping <= 100) return 'yellow';

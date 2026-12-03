@@ -21,7 +21,7 @@ const ADMIN_PIN = String(process.env.ADMIN_PIN || '');
 if (!ADMIN_PIN) { console.error('ADMIN_PIN not set (backend/.env)'); process.exit(1); }
 const ALLOWED = (process.env.ALLOWED_ORIGINS || 'https://xboxlivedev11.github.io')
   .split(',').map(s => s.trim()).filter(Boolean);
-const DATA_FILE = path.join(__dirname, 'data', 'db.json');
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'db.json');
 const MAX_DL = 60 * 1024 * 1024, MAX_UL = 30 * 1024 * 1024;
 
 // ---- tiny JSON store (atomic writes) ----
@@ -136,9 +136,15 @@ app.post('/api/results', (req, res) => {
   const b = req.body || {};
   const lat = num(b.lat, -90, 90), lng = num(b.lng, -180, 180);
   const zone = db.zones.find(z => z.id === +b.zoneId);
+  const uid = str(b.uid, 64);
+  if (uid) { const dup = db.results.find(r => r.uid === uid); if (dup) return res.json({ ok: true, id: dup.id, dup: true }); }
+  // tests queued offline arrive late: keep the time the test actually ran (client clock, sanity-checked)
+  const now = Date.now(), ct = Date.parse(b.clientTs);
+  const ts = Number.isFinite(ct) && ct <= now + 5 * 60000 && ct >= now - 30 * 864e5 ? new Date(ct).toISOString() : new Date(now).toISOString();
   const r = {
-    id: db.nextResult++,
-    ts: new Date().toISOString(),
+    id: db.nextResult++, uid,
+    ts, receivedTs: new Date(now).toISOString(),
+    failed: b.failed === true, error: str(b.error, 120), loss: num(b.loss, 0, 100),
     ping: num(b.ping, 0, 60000), jitter: num(b.jitter, 0, 60000),
     download: num(b.download, 0, 100000), upload: num(b.upload, 0, 100000),
     zoneId: zone ? zone.id : null, zoneName: zone ? zone.name : null,

@@ -32,6 +32,7 @@ async function load() {
   try {
     [results, zones] = await Promise.all([API.req('GET', '/api/results', undefined, pin), API.req('GET', '/api/zones')]);
   } catch (e) { if (e.status === 401) { sessionStorage.removeItem('pin'); location.reload(); } return; }
+  results.sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0); // offline-queued tests arrive late; order by when they ran
   const cur = $('fz').value;
   $('fz').innerHTML = '<option value="">Todas as zonas</option><option value="none">Sem zona</option>' + zones.map(z => `<option value="${z.id}">${esc(z.name)}</option>`).join('');
   $('fz').value = cur;
@@ -54,6 +55,7 @@ function render() {
   const c = { green: 0, yellow: 0, red: 0 }; rs.forEach(r => c[quality(r)]++);
   $('stats').innerHTML = [['Testes', rs.length], ['Download médio', f1(avg(rs.map(r => r.download))) + ' Mbps'], ['Upload médio', f1(avg(rs.map(r => r.upload))) + ' Mbps'],
     ['Ping médio', f1(avg(rs.map(r => r.ping))) + ' ms'], ['Jitter médio', f1(avg(rs.map(r => r.jitter))) + ' ms'],
+    ['Perda média', f1(avg(rs.map(r => r.loss))) + ' %'], ['Falhas', rs.filter(r => r.failed).length],
     ['Bom', c.green], ['Moderado', c.yellow], ['Ruim', c.red]].map(([a, b]) => `<div class="stat"><b>${b}</b><span>${a}</span></div>`).join('');
   // map
   layer.clearLayers(); const pts = [];
@@ -61,7 +63,7 @@ function render() {
     const col = QCOLOR[quality(r)], ll = [r.lat, r.lng]; pts.push(ll);
     L.circle(ll, { radius: 22, stroke: false, fillColor: col, fillOpacity: .28, interactive: false }).addTo(layer);
     L.circleMarker(ll, { radius: 8, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).addTo(layer)
-      .bindPopup(`<b style="color:${col}">${QLABEL[quality(r)]}</b> · ${esc(r.zoneName || 'sem zona')}<br>↓ ${f1(r.download)} Mbps · ↑ ${f1(r.upload)} Mbps<br>Ping ${f1(r.ping)} ms · Jitter ${f1(r.jitter)} ms<br>${esc(DEV[r.deviceType])} · ${esc(r.screen || '')} ${r.connection ? '· ' + esc(r.connection) : ''}<br>Servidor: ${esc(TGT[r.target] || 'n/d')}<br><small>${fdt(r.ts)}</small>`);
+      .bindPopup(`<b style="color:${col}">${r.failed ? 'FALHA' : QLABEL[quality(r)]}</b> · ${esc(r.zoneName || 'sem zona')}${r.error ? '<br>' + esc(r.error) : ''}<br>↓ ${f1(r.download)} Mbps · ↑ ${f1(r.upload)} Mbps<br>Ping ${f1(r.ping)} ms · Jitter ${f1(r.jitter)} ms · Perda ${f1(r.loss)}%<br>${esc(DEV[r.deviceType])} · ${esc(r.screen || '')} ${r.connection ? '· ' + esc(r.connection) : ''}<br>Servidor: ${esc(TGT[r.target] || 'n/d')}<br><small>${fdt(r.ts)}</small>`);
   });
   if (pts.length && !render.fitted) { map.fitBounds(pts, { padding: [40, 40], maxZoom: 18 }); render.fitted = true; }
   // tables
@@ -69,15 +71,15 @@ function render() {
     const m = new Map(); rs.forEach(r => { const k = key(r); (m.get(k) || m.set(k, []).get(k)).push(r); });
     const rows = [...m.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'pt-BR', { numeric: true })).map(([k, a]) => {
       const g = a.filter(r => quality(r) === 'green').length, y = a.filter(r => quality(r) === 'yellow').length, rd = a.length - g - y;
-      return `<tr><td>${esc(k)}</td><td>${a.length}</td><td>${f1(avg(a.map(r => r.download)))}</td><td>${f1(avg(a.map(r => r.upload)))}</td><td>${f1(avg(a.map(r => r.ping)))}</td><td>${f1(avg(a.map(r => r.jitter)))}</td><td><span style="color:${QCOLOR.green}">${g}</span> / <span style="color:${QCOLOR.yellow}">${y}</span> / <span style="color:${QCOLOR.red}">${rd}</span></td></tr>`;
+      return `<tr><td>${esc(k)}</td><td>${a.length}</td><td>${a.filter(r => r.failed).length}</td><td>${f1(avg(a.map(r => r.download)))}</td><td>${f1(avg(a.map(r => r.upload)))}</td><td>${f1(avg(a.map(r => r.ping)))}</td><td>${f1(avg(a.map(r => r.jitter)))}</td><td>${f1(avg(a.map(r => r.loss)))}</td><td><span style="color:${QCOLOR.green}">${g}</span> / <span style="color:${QCOLOR.yellow}">${y}</span> / <span style="color:${QCOLOR.red}">${rd}</span></td></tr>`;
     }).join('');
-    return `<table><tr><th>${label}</th><th>Testes</th><th>↓ Mbps</th><th>↑ Mbps</th><th>Ping ms</th><th>Jitter ms</th><th>Bom / Mod / Ruim</th></tr>${rows || '<tr><td colspan=7>Sem dados</td></tr>'}</table>`;
+    return `<table><tr><th>${label}</th><th>Testes</th><th>Falhas</th><th>↓ Mbps</th><th>↑ Mbps</th><th>Ping ms</th><th>Jitter ms</th><th>Perda %</th><th>Bom / Mod / Ruim</th></tr>${rows || '<tr><td colspan=9>Sem dados</td></tr>'}</table>`;
   };
   $('byzone').innerHTML = group(r => r.zoneName || '(sem zona)', 'Zona');
   $('bydev').innerHTML = group(r => DEV[r.deviceType], 'Dispositivo');
   $('byhour').innerHTML = group(r => String(new Date(r.ts).getHours()).padStart(2, '0') + 'h', 'Hora');
-  $('list').innerHTML = `<table><tr><th>Quando</th><th>Zona</th><th>Qual.</th><th>↓</th><th>↑</th><th>Ping</th><th>Jitter</th><th>Disp.</th><th>Servidor</th><th>Pin</th><th></th></tr>` +
-    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${esc(DEV[r.deviceType])}</td><td>${r.target === 'backend' ? '<b style="color:#8a5a00">⚠ ngrok</b>' : esc(TGT[r.target] || 'n/d')}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
+  $('list').innerHTML = `<table><tr><th>Quando</th><th>Zona</th><th>Qual.</th><th>↓</th><th>↑</th><th>Ping</th><th>Jitter</th><th>Perda</th><th>Disp.</th><th>Servidor</th><th>Pin</th><th></th></tr>` +
+    rs.slice().reverse().slice(0, 500).map(r => `<tr><td>${fdt(r.ts)}</td><td>${esc(r.zoneName || '–')}</td><td title="${esc(r.error || '')}"><i class="dot" style="background:${QCOLOR[quality(r)]}"></i>${r.failed ? '<b>FALHA</b>' : QLABEL[quality(r)]}</td><td>${f1(r.download)}</td><td>${f1(r.upload)}</td><td>${f1(r.ping)}</td><td>${f1(r.jitter)}</td><td>${f1(r.loss)}</td><td>${esc(DEV[r.deviceType])}</td><td>${r.target === 'backend' ? '<b style="color:#8a5a00">⚠ ngrok</b>' : esc(TGT[r.target] || 'n/d')}</td><td>${r.lat != null ? '✓' : '–'}</td><td><button class="btn sm danger" data-del="${r.id}">Excluir</button></td></tr>`).join('') + '</table>';
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('Excluir este teste?')) { await API.req('DELETE', '/api/results/' + b.dataset.del, undefined, pin); load(); } });
 }
 function renderZones() {
