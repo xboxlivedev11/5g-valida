@@ -48,12 +48,19 @@ fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
         "app.css" => asset!("app.css", "text/css; charset=utf-8"),
         "leaflet.js" => asset!("vendor/leaflet.js", "text/javascript; charset=utf-8"),
         "leaflet.css" => asset!("vendor/leaflet.css", "text/css; charset=utf-8"),
+        // web collector (backup client for any device with a browser)
+        "m/index.html" => asset!("m/index.html", "text/html; charset=utf-8"),
+        "m/app.js" => asset!("m/app.js", "text/javascript; charset=utf-8"),
+        "m/app.css" => asset!("m/app.css", "text/css; charset=utf-8"),
+        "m/sw.js" => asset!("m/sw.js", "text/javascript; charset=utf-8"),
+        "m/manifest.json" => asset!("m/manifest.json", "application/manifest+json"),
         _ => return None,
     })
 }
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data: https://server.arcgisonline.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    img-src 'self' data: https://server.arcgisonline.com; connect-src 'self'; worker-src 'self'; manifest-src 'self'; \
+    frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 async fn serve(name: &str) -> Response {
     match asset(name) {
@@ -79,4 +86,10 @@ pub fn routes() -> Router<AppState> {
         .route("/app.css", get(|| serve("app.css")))
         .route("/vendor/leaflet.js", get(|| serve("leaflet.js")))
         .route("/vendor/leaflet.css", get(|| serve("leaflet.css")))
+        .route("/m", get(|| async { axum::response::Redirect::permanent("/m/") }))
+        .route("/m/", get(|| serve("m/index.html")))
+        .route("/m/app.js", get(|| serve("m/app.js")))
+        .route("/m/app.css", get(|| serve("m/app.css")))
+        .route("/m/sw.js", get(|| serve("m/sw.js")))
+        .route("/m/manifest.json", get(|| serve("m/manifest.json")))
 }

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>5G Valida – Coletor web</title>
+<link rel="manifest" href="/m/manifest.json">
+<link rel="stylesheet" href="/m/app.css">
+</head>
+<body>
+<div id="setup" hidden>
+  <h1>5G Valida · Coletor web</h1>
+  <p class="mut">Versão de reserva para qualquer aparelho com navegador. Mede conectividade, latência e velocidade até o servidor e marca as quedas no mapa. Não lê dados de rádio (sinal, célula): para isso use o app nativo.</p>
+  <form id="setup-form">
+    <label>Nome deste aparelho<input id="s-name" maxlength="80" required placeholder="ex.: Tablet RTG 07"></label>
+    <label>Código de cadastro<input id="s-token" required autocomplete="off" placeholder="vem no link do administrador"></label>
+    <button class="btn pri">Cadastrar e iniciar</button>
+    <div class="err" id="s-err"></div>
+  </form>
+</div>
+
+<div id="run" hidden>
+  <div class="state" id="state">…</div>
+  <div class="grid">
+    <div><b id="g-rtt">–</b><span>Latência ms</span></div>
+    <div><b id="g-loss">–</b><span>Perda %</span></div>
+    <div><b id="g-dl">–</b><span>↓ Mbps</span></div>
+    <div><b id="g-ul">–</b><span>↑ Mbps</span></div>
+  </div>
+  <div class="warn" id="warn" hidden></div>
+  <ul class="info">
+    <li>Aparelho: <b id="i-name"></b></li>
+    <li>Rede: <b id="i-net">–</b></li>
+    <li>Localização: <b id="i-loc">–</b></li>
+    <li>Aguardando envio: <b id="i-queue">0</b> · último envio: <b id="i-sent">–</b></li>
+    <li>Tela sempre ligada: <b id="i-wake">–</b></li>
+  </ul>
+  <div class="row">
+    <button class="btn pri" id="speed">Testar velocidade agora</button>
+    <label class="mut">Teste automático a cada <select id="every"><option value="0">nunca</option><option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">60 min</option></select></label>
+  </div>
+  <div class="log" id="log"></div>
+</div>
+<script src="/m/app.js"></script>
+</body>
+</html>

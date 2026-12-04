@@ -32,6 +32,14 @@ pub fn routes() -> Router<AppState> {
         .route("/api/coverage", get(coverage))
         .route("/api/outages", get(outages))
         .route("/api/ledger/verify", post(verify_ledger))
+        .route("/api/enroll-token", get(enroll_token))
+}
+
+/// Admin-only: the enrollment code, to build the web collector setup link (also what SOTI pushes to the apps).
+async fn enroll_token(State(st): State<AppState>, Admin(a): Admin) -> ApiResult<Json<Value>> {
+    let tok = st.cfg.enroll_token.clone();
+    st.db.call(move |c| audit(c, Some(&a.username), "enroll.token.view", "")).await?;
+    Ok(Json(json!({ "token": tok })))
 }
 
 /// Common filters: time window (ms, device clock), device, kind, rat.

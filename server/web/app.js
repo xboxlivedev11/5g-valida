@@ -191,6 +191,13 @@ function outTable(outs) {
   }));
 }
 
+// ---------- web collector link (admin) ----------
+$('web-show').addEventListener('click', async () => {
+  const { token } = await api('GET', '/api/enroll-token');
+  $('web-link').value = `${location.origin}/m/#token=${encodeURIComponent(token)}`;
+});
+$('web-copy').addEventListener('click', () => { if ($('web-link').value) { $('web-link').select(); navigator.clipboard?.writeText($('web-link').value); } });
+
 // ---------- forms ----------
 $('d-load').addEventListener('click', refresh);
 $('u-form').addEventListener('submit', async e => {

@@ -51,6 +51,18 @@ Test without the apps: `node tools/simdev.mjs https://localhost:8443 <enroll_tok
 5. **Active-test targets.** UDP echo on 8444 (≤1400-byte datagrams echoed back unchanged).
    `GET /api/v1/tp/down?bytes=N`, `POST /api/v1/tp/up`, with header `x-device-id` of an enrolled device. `GET /api/v1/time`.
 
+## Web collector (backup client)
+
+`https://<server>:8443/m/`: a browser-only client for devices without the native app (or as a fallback).
+Admins get the setup link (it carries the enrollment code) under *Dispositivos → Coletor web*.
+It uses the same protocol, with a non-extractable WebCrypto P-256 key in IndexedDB and raw r‖s signatures
+(the server accepts DER and raw). It measures HTTPS reachability every 5 s (3 failures = `data_lost`),
+records a latency summary every minute, runs optional throughput tests, attaches GPS when allowed,
+queues offline and can reopen inside a dead zone (service worker). Browsers expose no radio data,
+so `radio` records and `service_lost` come only from the native apps.
+The service worker and WebCrypto need a certificate the browser trusts: push the server certificate
+as trusted to the devices via SOTI.
+
 ## Integrity
 
 Every accepted upload is appended to `ledger` byte-for-byte with its signature, hash-chained

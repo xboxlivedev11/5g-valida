@@ -74,7 +74,14 @@
       <div class="tw" id="out-table"></div>
     </section>
 
-    <section id="v-devices" hidden><div class="tw" id="dev-table"></div></section>
+    <section id="v-devices" hidden>
+      <div class="tw" id="dev-table"></div>
+      <div class="adm">
+        <h2>Coletor web (reserva)</h2>
+        <p class="note">Para aparelhos sem o app nativo: abra este link no navegador do aparelho (5G ligado, Wi-Fi desligado), dê um nome e toque em "Cadastrar". Ele mede conectividade, latência e velocidade, mas não lê dados de rádio. O link contém o código de cadastro: compartilhe só com quem vai cadastrar aparelhos.</p>
+        <div class="row"><input id="web-link" readonly style="flex:1;min-width:320px"><button class="btn" id="web-show">Mostrar link</button><button class="btn" id="web-copy">Copiar</button></div>
+      </div>
+    </section>
 
     <section id="v-data" hidden>
       <div class="row">

@@ -155,10 +155,13 @@ pub fn chain_hash(prev: &[u8], id: i64, device_id: &str, received_ms: i64, body:
     h.finalize().to_vec()
 }
 
-pub fn verify_sig(pubkey_der: &[u8], body: &[u8], sig_der: &[u8]) -> bool {
+/// Accepts DER (Java/.NET/OpenSSL) or raw 64-byte r‖s (WebCrypto / IEEE P1363) ECDSA-SHA256 signatures.
+pub fn verify_sig(pubkey_der: &[u8], body: &[u8], sig: &[u8]) -> bool {
     let Ok(vk) = VerifyingKey::from_public_key_der(pubkey_der) else { return false };
-    let Ok(sig) = DerSignature::from_bytes(sig_der) else { return false };
-    vk.verify(body, &sig).is_ok()
+    if sig.len() == 64 {
+        return p256::ecdsa::Signature::from_slice(sig).is_ok_and(|s| vk.verify(body, &s).is_ok());
+    }
+    DerSignature::from_bytes(sig).is_ok_and(|s| vk.verify(body, &s).is_ok())
 }
 
 async fn ingest(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
