@@ -1,0 +1,60 @@
+# 5G Valida server
+
+Rust server that receives signed measurements from the field devices, stores them tamper-evidently,
+answers active tests and serves the admin dashboard (pt-BR). Single binary; the dashboard is embedded.
+
+Runs on a dedicated Android phone (Motorola ThinkPhone) on the intranet, or on any Windows/Linux box for development.
+
+## Run
+
+```
+cargo run -- --data ./data
+```
+
+First run creates in `data/`:
+- `config.json`: listen addresses, `enroll_token` (pushed to devices via SOTI), TLS names, session length, backup retention
+- `initial-admin.txt`: user `admin` with a random password (change it, then delete the file)
+- `tls/cert.pem`, `tls/key.pem`: self-signed certificate; its SHA-256 fingerprint is logged at startup (devices pin it)
+- `valida.db`: SQLite database (WAL); `backups/`: daily `VACUUM INTO` snapshots
+
+Ports: HTTPS `8443/tcp` (API + dashboard), UDP echo `8444/udp` (latency/loss tests).
+
+Android build: `tools/build-server-android.ps1` gives `target/aarch64-linux-android/release/valida-server`.
+
+Test without the apps: `node tools/simdev.mjs https://localhost:8443 <enroll_token> [devices] [hours]`
+(`tools/simdev.mjs` is also the reference client implementation of the protocol below.)
+
+## Device protocol (v1)
+
+1. **Key.** On first run the device generates an ECDSA P-256 key pair, hardware-backed when possible
+   (Android Keystore / Windows TPM via CNG), and keeps it for life. `device_id`: 8–64 chars `[A-Za-z0-9_-]`, stable.
+2. **Enroll.** `POST /api/v1/enroll`
+   `{"device_id", "pubkey": base64(SPKI DER), "token": <enroll_token>, "name", "platform": "android|windows", "model", "os", "app_version"}`.
+   Re-enrolling with the same key is idempotent. A different key for an existing id is refused (409) until an admin removes the old enrollment.
+3. **Upload.** `POST /api/v1/ingest`, body = UTF-8 JSON, headers
+   `x-device-id: <id>`, `x-signature: base64(DER ECDSA-SHA256 over the exact body bytes)`.
+   ```json
+   {"device_id": "...", "created_ms": 1764800000000, "info": {"app_version": "...", "os": "...", "model": "...", "name": "..."},
+    "records": [ { "seq": 1, "ts": 1764800000000, "kind": "radio", ... } ]}
+   ```
+   - `seq`: per-device counter from 1, never reused, never reset. Gaps show up as "Faltando" in the dashboard.
+   - Records are queued on the device and uploaded when possible; resending is safe (deduplicated by `device_id+seq`).
+   - Max 10 000 records / 8 MiB per batch.
+4. **Record kinds** (`ts` = device clock in ms; `loc` = `{"lat","lng","acc"}` optional on any record):
+   - `radio`: passive snapshot. `rat`: `NR_SA | NR_NSA | LTE | UMTS | GSM | NONE`;
+     `cells: [{"reg": bool, "type": "nr|lte", "pci", "arfcn", "band", "rsrp", "rsrq", "sinr", "tac", "ci"}]`
+     (the registered/serving cell is indexed).
+   - `service`: event. `event`: `service_lost`, `service_restored` (radio), `data_lost`, `data_restored` (data path),
+     `rat_change`, `cell_change`, ... Any `<x>_lost` / `<x>_restored` pair becomes an outage. `last_cell` on `*_lost`.
+   - `active`: `latency: {"target", "sent", "recv", "p50", "p95", "loss"}` and/or `throughput: {"dl", "ul", "secs"}` (Mbps).
+   - `heartbeat`: app alive (battery, charging, ...). Missing heartbeats mean the app or device was off, not a coverage problem.
+5. **Active-test targets.** UDP echo on 8444 (≤1400-byte datagrams echoed back unchanged).
+   `GET /api/v1/tp/down?bytes=N`, `POST /api/v1/tp/up`, with header `x-device-id` of an enrolled device. `GET /api/v1/time`.
+
+## Integrity
+
+Every accepted upload is appended to `ledger` byte-for-byte with its signature, hash-chained
+(`hash = SHA256(prev ‖ id ‖ device_id ‖ received_ms ‖ SHA256(body) ‖ sig)`). Triggers block updates and deletes.
+*Integridade → Verificar* recomputes the chain, re-verifies every signature and checks that every queryable record
+matches the signed original (catches edited, deleted and injected rows). Record the chain head hash outside the
+system (meeting minutes, e-mail) to pin the database state at a given date.

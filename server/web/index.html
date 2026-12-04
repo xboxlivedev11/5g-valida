@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>5G Valida</title>
+<link rel="stylesheet" href="/vendor/leaflet.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <h1>5G Valida</h1>
+  <form id="login-form">
+    <input id="lu" autocomplete="username" placeholder="Usuário" required>
+    <input id="lp" type="password" autocomplete="current-password" placeholder="Senha" required>
+    <button class="btn pri">Entrar</button>
+    <div class="err" id="lerr"></div>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <b class="brand">5G Valida</b>
+    <nav id="nav">
+      <a data-v="overview">Visão geral</a>
+      <a data-v="map">Mapa de cobertura</a>
+      <a data-v="outages">Quedas</a>
+      <a data-v="devices">Dispositivos</a>
+      <a data-v="data">Dados</a>
+      <a data-v="users" class="adm">Usuários</a>
+      <a data-v="audit" class="adm">Auditoria</a>
+      <a data-v="integrity" class="adm">Integridade</a>
+    </nav>
+    <span class="who"><a data-v="account" id="who"></a> · <a id="logout">Sair</a></span>
+  </header>
+
+  <div class="filters" id="filters">
+    <label>De <input type="datetime-local" id="f-from"></label>
+    <label>Até <input type="datetime-local" id="f-to"></label>
+    <select id="f-range">
+      <option value="">Período…</option><option value="1">Última hora</option><option value="24" selected>Últimas 24 h</option>
+      <option value="168">7 dias</option><option value="720">30 dias</option>
+    </select>
+    <select id="f-device"><option value="">Todos os dispositivos</option></select>
+    <select id="f-rat"><option value="">Qualquer tecnologia</option><option>NR_SA</option><option>NR_NSA</option><option>LTE</option><option>NONE</option></select>
+    <button class="btn" id="f-apply">Atualizar</button>
+  </div>
+
+  <main>
+    <section id="v-overview" hidden>
+      <div class="stats" id="ov-stats"></div>
+      <h2>Quedas recentes</h2><div class="tw" id="ov-outages"></div>
+      <h2>Dispositivos sem contato há mais de 15 min</h2><div class="tw" id="ov-stale"></div>
+    </section>
+
+    <section id="v-map" hidden>
+      <div class="row">
+        <label>Métrica <select id="m-metric">
+          <option value="rsrp">RSRP mediano (dBm)</option><option value="rsrp_min">RSRP mínimo (dBm)</option>
+          <option value="sinr">SINR mediano (dB)</option><option value="sinr_min">SINR mínimo (dB)</option>
+          <option value="rsrq">RSRQ mediano (dB)</option><option value="no_service">% amostras sem serviço</option>
+          <option value="count">Nº de amostras</option>
+        </select></label>
+        <label>Quadrícula <select id="m-cell"><option>5</option><option selected>10</option><option>20</option><option>50</option></select> m</label>
+        <label><input type="checkbox" id="m-outages" checked> Mostrar quedas</label>
+        <span class="legend" id="m-legend"></span>
+      </div>
+      <div id="map"></div>
+      <p class="note">Cada quadrado agrega as medições passivas de rádio feitas naquele ponto. As cores são apenas uma escala visual; a interpretação é da equipe.</p>
+    </section>
+
+    <section id="v-outages" hidden>
+      <p class="note">Uma queda vai do evento <i>perdido</i> até o <i>restabelecido</i> do mesmo dispositivo. <b>rádio</b> = sem serviço de rede; <b>dados</b> = com sinal, mas sem tráfego até o servidor.</p>
+      <div class="tw" id="out-table"></div>
+    </section>
+
+    <section id="v-devices" hidden><div class="tw" id="dev-table"></div></section>
+
+    <section id="v-data" hidden>
+      <div class="row">
+        <select id="d-kind"><option value="">Todos os tipos</option><option value="radio">radio</option><option value="service">service</option><option value="active">active</option><option value="heartbeat">heartbeat</option></select>
+        <button class="btn" id="d-load">Carregar</button> <a class="btn" id="d-csv">Exportar CSV</a>
+      </div>
+      <div class="tw" id="d-table"></div>
+    </section>
+
+    <section id="v-users" hidden>
+      <form class="row" id="u-form">
+        <input id="u-name" placeholder="usuário (ex.: giovanni)" required>
+        <input id="u-display" placeholder="Nome (ex.: Giovanni – Gerente de Redes)">
+        <select id="u-role"><option value="viewer">Visualização</option><option value="admin">Administrador</option></select>
+        <input id="u-pw" type="password" placeholder="Senha inicial (mín. 10)" autocomplete="new-password" required>
+        <button class="btn pri">Criar usuário</button>
+      </form>
+      <div class="err" id="u-err"></div>
+      <div class="tw" id="u-table"></div>
+    </section>
+
+    <section id="v-audit" hidden><div class="tw" id="a-table"></div></section>
+
+    <section id="v-integrity" hidden>
+      <p class="note">Cada envio dos dispositivos é guardado exatamente como foi assinado, encadeado por hash. A verificação refaz toda a cadeia e confere a assinatura de cada dispositivo: qualquer alteração no banco aparece aqui.</p>
+      <button class="btn pri" id="i-run">Verificar integridade agora</button>
+      <div id="i-out"></div>
+    </section>
+
+    <section id="v-account" hidden>
+      <h2>Trocar minha senha</h2>
+      <form id="pw-form" class="col">
+        <input id="pw-cur" type="password" placeholder="Senha atual" autocomplete="current-password" required>
+        <input id="pw-new" type="password" placeholder="Nova senha (mín. 10)" autocomplete="new-password" required>
+        <button class="btn pri">Salvar</button>
+        <div class="err" id="pw-err"></div>
+      </form>
+    </section>
+  </main>
+</div>
+<script src="/vendor/leaflet.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
