@@ -57,3 +57,6 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .sw.out, .out-ic span { background: #dc3c3d; border: 2px solid #fff; outline: 1px solid #8a8a8a; }
 .out-ic span { display: block; width: 18px; height: 18px; color: #fff; font: 700 12px/14px system-ui; text-align: center; }
 .sw.out { transform: none; }
+.drop-ic span, .sw.drop { display: block; width: 10px; height: 10px; background: #dc3c3d; border: 1px solid #fff; outline: 1px solid #8a8a8a; }
+.sw.drop { display: inline-block; }
+.sw.path { width: 22px; height: 0; border-top: 4px dashed #dc3c3d; }

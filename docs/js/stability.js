@@ -111,7 +111,8 @@ function stabFlush(s) {
     samples: c.s, mbps: s.load ? c.m : undefined, pauses: c.p.length ? c.p : undefined, // pauses: [offset ms, duration ms] when the OS froze the page       // raw evidence: [offset ms, rtt ms | null], Mbps per second
     latency: { target: 'cloudflare', sent: st.n, recv: st.n - st.lost, p50: st.p50, p95: st.p95, max: st.max, jitter: st.jitter, loss: st.loss },
     throughput: s.load ? { target: 'cloudflare', [s.load === 'down' ? 'dl' : 'ul']: st.dlAvg, min: st.dlMin, secs: c.m.length } : undefined,
-    loc: freshLoc(), net: netInfo(),
+    loc: locAt(c.start + 30_000) || freshLoc(), net: netInfo(),
+    track: trackSlice(c.start, now(), c.start), speed: speedStats(c.start, now()), // where each sample was taken (moving devices)
   });
   s.chunk = { start: now(), idx: c.idx + 1, s: [], m: [], p: [] };
 }

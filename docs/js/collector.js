@@ -126,9 +126,44 @@ async function autoEnroll() { // unattended: retry until the server answers (it 
 }
 
 // ---------- measurement ----------
-let window_ = [], fails = 0, lost = null, lastOk = null, loc = null, wake = null, lastSpeed = 0, warnFixed = '', testing = false;
+let window_ = [], fails = 0, firstFail = null, lost = null, lastOk = null, loc = null, wake = null, lastSpeed = 0, warnFixed = '', testing = false;
 function netInfo() { const c = navigator.connection; return c ? { type: c.type || null, eff: c.effectiveType || null } : null; }
-function freshLoc() { return loc && now() - loc.at < 60_000 ? { lat: loc.lat, lng: loc.lng, acc: loc.acc } : undefined; }
+// ---- position track. Devices are moving (tablets in tractors, ~20 km/h = 5.5 m/s): every event gets the position
+// of the moment it happened (interpolated), and every record carries the GPS track of its period.
+const trk = []; // {t, lat, lng, acc, spd km/h|null, hdg|null}
+function addFix(p) {
+  const c = p.coords, fix = { t: p.timestamp || now(), lat: c.latitude, lng: c.longitude, acc: c.accuracy, spd: c.speed != null && !Number.isNaN(c.speed) ? c.speed * 3.6 : null, hdg: c.heading ?? null };
+  const last = trk[trk.length - 1];
+  if (last && fix.t <= last.t) return;
+  if (fix.spd == null && last && fix.t - last.t <= 10_000) // speed not reported by this browser: derive it from the last fix
+    fix.spd = Math.hypot((fix.lat - last.lat) * 111_320, (fix.lng - last.lng) * 111_320 * Math.cos(fix.lat * Math.PI / 180)) / ((fix.t - last.t) / 1000) * 3.6;
+  trk.push(fix);
+  const cut = now() - 2 * 3600_000; while (trk.length && trk[0].t < cut) trk.shift();
+}
+function locAt(t) {
+  if (!trk.length) return undefined;
+  let i = trk.length; while (i > 0 && trk[i - 1].t > t) i--; // first fix after t
+  const a = trk[i - 1], b = trk[i];
+  const out = (p, k, q) => ({ lat: +(p.lat + (q ? (q.lat - p.lat) * k : 0)).toFixed(7), lng: +(p.lng + (q ? (q.lng - p.lng) * k : 0)).toFixed(7), acc: Math.round(Math.max(p.acc, q?.acc ?? 0)), ...(p.spd != null ? { spd: +p.spd.toFixed(1) } : {}) });
+  if (a && b && t - a.t <= 30_000 && b.t - t <= 30_000) return out(a, (t - a.t) / (b.t - a.t), b);
+  const n = [a, b].filter(Boolean).sort((x, y) => Math.abs(x.t - t) - Math.abs(y.t - t))[0];
+  return Math.abs(n.t - t) <= 15_000 ? out(n) : undefined;
+}
+// track of [t0, t1] as [[offset ms from base, lat, lng, acc m, speed km/h|null]], thinned to >= 2 s or >= 5 m
+function trackSlice(t0, t1, base) {
+  const res = []; let prev = null;
+  for (const p of trk) {
+    if (p.t < t0 - 15_000 || p.t > t1 + 15_000) continue; // a little margin so the edges can be interpolated
+    if (prev && p.t - prev.t < 2000 && Math.hypot((p.lat - prev.lat) * 111_320, (p.lng - prev.lng) * 111_320 * Math.cos(p.lat * Math.PI / 180)) < 5) continue;
+    res.push([p.t - base, +p.lat.toFixed(7), +p.lng.toFixed(7), Math.round(p.acc), p.spd != null ? +p.spd.toFixed(1) : null]); prev = p;
+  }
+  return res.length ? res : undefined;
+}
+function speedStats(t0, t1) {
+  const v = trk.filter(p => p.t >= t0 && p.t <= t1 && p.spd != null).map(p => p.spd);
+  return v.length ? { avg: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1), max: +Math.max(...v).toFixed(1) } : undefined;
+}
+function freshLoc() { return locAt(now()); }
 
 async function timed(url, opts = {}, ms = 3000) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms), a = performance.now();
@@ -138,22 +173,25 @@ async function timed(url, opts = {}, ms = 3000) {
 
 async function probe() {
   if (testing) return; // don't measure latency while our own speed test saturates the link
-  let rtt = null, via = null;
+  let rtt = null, via = null; const tProbe = now();
   try { rtt = await timed(`${CF}/__down?bytes=0&_=${rnd()}`, { mode: 'no-cors' }); via = 'cf'; }
   catch (e) { try { await timed(`https://www.google.com/generate_204?_=${rnd()}`, { mode: 'no-cors' }); via = 'gg'; } catch (e2) {} }
   if (via) {
-    window_.push({ rtt, via }); fails = 0; lastOk = now();
+    window_.push({ t: tProbe, rtt, via }); fails = 0; firstFail = null; lastOk = now();
     if (lost) {
-      addRecord({ kind: 'service', event: 'data_restored', loc: freshLoc(), net: netInfo(), down_ms: now() - lost.at, paused_ms: pausedSince(lost.at) || undefined });
+      const t = now();
+      addRecord({ ts: t, kind: 'service', event: 'data_restored', loc: locAt(t), lost_loc: lost.loc, net: netInfo(), down_ms: t - lost.at, paused_ms: pausedSince(lost.at) || undefined,
+        track: trackSlice(lost.at, t, t), speed: speedStats(lost.at, t) }); // path driven while the connection was down
       log(`conexão restabelecida após ${Math.round((now() - lost.at) / 1000)} s`); lost = null;
       setTimeout(upload, 5000 + rnd() * 55_000); // spread the uploads of many devices recovering together
     }
     showState(true, rtt);
   } else {
-    window_.push({ rtt: null, via: null }); fails++;
+    window_.push({ t: tProbe, rtt: null, via: null }); fails++;
+    if (fails === 1) firstFail = tProbe;
     if (fails === 3 && !lost) {
-      lost = { at: now() - 10_000 };
-      addRecord({ ts: lost.at, kind: 'service', event: 'data_lost', loc: freshLoc(), net: netInfo(), since_ok_ms: lastOk ? now() - lastOk : null });
+      lost = { at: firstFail, loc: locAt(firstFail) }; // where it started, not where we were 10 s later
+      addRecord({ ts: lost.at, kind: 'service', event: 'data_lost', loc: lost.loc, net: netInfo(), since_ok_ms: lastOk ? lost.at - lastOk : null, speed: locAt(lost.at)?.spd });
       log('SEM CONEXÃO (Cloudflare e Google inacessíveis)');
     }
     if (fails >= 3) showState(false);
@@ -165,8 +203,11 @@ function minuteRecord() {
   const okR = window_.filter(x => x.via), rtts = okR.map(x => x.rtt).filter(x => x != null).sort((a, b) => a - b);
   const pct = p => rtts.length ? +rtts[Math.min(rtts.length - 1, Math.floor(rtts.length * p))].toFixed(1) : null;
   const latency = { target: 'cloudflare', sent: window_.length, recv: okR.length, p50: pct(0.5), p95: pct(0.95), loss: +((1 - okR.length / window_.length) * 100).toFixed(1), via_google: okR.filter(x => x.via === 'gg').length };
+  const t0 = window_[0].t, t1 = window_[window_.length - 1].t;
+  const samples = window_.map(x => [x.t - t0, x.rtt == null ? null : +x.rtt.toFixed(1)]);
   window_ = [];
-  addRecord({ kind: 'active', latency, loc: freshLoc(), net: netInfo() });
+  addRecord({ ts: t0, kind: 'active', latency, samples, loc: locAt((t0 + t1) / 2), track: trackSlice(t0, t1, t0), speed: speedStats(t0, t1), net: netInfo(),
+    stab: typeof stab !== 'undefined' && stab ? stab.session : undefined }); // during a continuous test the map counts that test's samples instead
   $('g-loss').textContent = f1(latency.loss);
 }
 
@@ -180,7 +221,8 @@ async function fullTest() {
   testing = true; $('speed').disabled = true;
   const T = TARGETS[$('target').value] || TARGETS.cloudflare;
   const hdr = typeof T.hdr === 'function' ? T.hdr() : T.hdr;
-  const rec = { kind: 'active', test: 'full', loc: freshLoc(), net: netInfo() };
+  const tStart = now();
+  const rec = { ts: tStart, kind: 'active', test: 'full', loc: locAt(tStart), net: netInfo() };
   try {
     log(`teste completo (${T.name})…`);
     // latency: 13 requests, the first one warms the connection
@@ -237,6 +279,8 @@ async function fullTest() {
     rec.event = 'test_failed'; rec.error = String(e.message || e).slice(0, 120);
     log('teste falhou: ' + rec.error);
   } finally {
+    const tEnd = now();
+    Object.assign(rec, { loc_end: locAt(tEnd), track: trackSlice(tStart, tEnd, tStart), speed: speedStats(tStart, tEnd) }); // ~13 s of test = ~70 m at 20 km/h
     addRecord(rec);
     lastSpeed = now(); testing = false; $('speed').disabled = false;
   }
@@ -285,7 +329,7 @@ function notePause(from, to) {
   pauses.push([from, to]); if (pauses.length > 500) pauses.shift();
   addRecord({ ts: from, kind: 'heartbeat', event: 'app_paused', paused_ms: to - from, vis: document.visibilityState });
   log(`app pausado pelo sistema por ${Math.round((to - from) / 1000)} s (sem medição nesse intervalo)`);
-  fails = 0; window_ = []; // the probes that were in flight across the freeze say nothing about the network
+  fails = 0; firstFail = null; window_ = []; // the probes that were in flight across the freeze say nothing about the network
   pauseHooks.forEach(h => h(from, to));
 }
 
@@ -310,8 +354,8 @@ async function start() {
   $('setup').hidden = true; $('run').hidden = false; $('i-name').textContent = cfg.name;
   $('i-queue').textContent = readQ().length;
   if (navigator.geolocation) navigator.geolocation.watchPosition(
-    p => { loc = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, at: now() }; $('i-loc').textContent = `±${Math.round(p.coords.accuracy)} m`; },
-    e => { $('i-loc').textContent = 'indisponível (' + e.message + ')'; }, { enableHighAccuracy: true, maximumAge: 10_000 });
+    p => { addFix(p); loc = { at: now() }; $('i-loc').textContent = `±${Math.round(p.coords.accuracy)} m` + (p.coords.speed != null ? ` · ${Math.round(p.coords.speed * 3.6)} km/h` : ''); },
+    e => { $('i-loc').textContent = 'indisponível (' + e.message + ')'; }, { enableHighAccuracy: true, maximumAge: 0 });
   keepAwake();
   $('auto').hidden = !AUTO;
   addRecord({ kind: 'heartbeat', event: 'start', net: netInfo(), auto: !!AUTO, vis: document.visibilityState });
@@ -324,7 +368,7 @@ async function start() {
     if (t - lastTick > 15_000) notePause(lastTick, t); // no tick for 15 s: the page was frozen, not measuring
     lastTick = t;
     const m = Math.floor(t / 60000);
-    if (m !== lastMin) { lastMin = m; minuteRecord(); if (m % 5 === 0) addRecord({ kind: 'heartbeat', battery: await battery(), net: netInfo() }); }
+    if (m !== lastMin) { lastMin = m; minuteRecord(); if (m % 5 === 0) addRecord({ kind: 'heartbeat', battery: await battery(), net: netInfo(), loc: freshLoc() }); }
     const ev = +$('every').value;
     if (ev && now() - lastSpeed > ev * 60_000 && !lost) fullTest();
   });

@@ -90,11 +90,12 @@ const MAP_METRICS = {
   rtt: { label: 'Latência mediana (ms)', bins: [20, 40, 80, 150] },
   rtt_p95: { label: 'Latência p95 (ms)', bins: [20, 40, 80, 150] },
   loss: { label: 'Perda de pacotes média (%)', bins: [0.1, 1, 3, 10] },
-  loss_max: { label: 'Perda de pacotes máxima (%)', bins: [0.1, 1, 3, 10] },
+  drops: { label: 'Quedas curtas (nº; 3+ pings seguidos perdidos)', bins: [1, 2, 5, 10] },
   dl: { label: 'Download mediano (Mbps)', bins: [10, 30, 100, 300] },
   dl_min: { label: 'Download mínimo (Mbps)', bins: [10, 30, 100, 300] },
   ul: { label: 'Upload mediano (Mbps)', bins: [3, 6, 20, 50] },
   ul_min: { label: 'Upload mínimo (Mbps)', bins: [3, 6, 20, 50] },
+  spd: { label: 'Velocidade mediana do aparelho (km/h)', bins: [5, 10, 20, 40] },
   no_data: { label: 'Quedas de dados (nº)', bins: [1, 2, 5, 10] },
   rsrp: { label: 'RSRP mediano (dBm)', bins: [-110, -100, -90, -80] },
   rsrp_min: { label: 'RSRP mínimo (dBm)', bins: [-110, -100, -90, -80] },
@@ -107,6 +108,7 @@ const MAP_METRICS = {
 };
 function metricVal(k, c) {
   if (k === 'no_service') return c.count ? c.no_service / c.count * 100 : null;
+  if (k === 'drops') return c.pings ? c.drops : null;
   if (k === 'no_data') return c.n_active || c.no_data ? c.no_data : null;
   if (k === 'count' || k === 'n_active') return c[k] || null;
   return c[k] ?? null;
@@ -127,10 +129,11 @@ function legendHtml(k, bins, ramp, shape) {
 }
 function cellPopup(c) {
   const rats = Object.entries(c.rats || {}).map(([k, n]) => `${esc(k)}: ${n}`).join(', ');
-  return `<b>Medições de desempenho: ${c.n_active}</b><br>Latência mediana ${fnum(c.rtt)} ms · p95 ${fnum(c.rtt_p95)} ms<br>Perda média ${fnum(c.loss)}% · máx ${fnum(c.loss_max)}%`
+  return `<b>Medições de desempenho: ${c.n_active}</b>${c.pings ? ` · pings: ${c.pings} (${c.lost} perdidos)` : ''}<br>Latência mediana ${fnum(c.rtt)} ms · p95 ${fnum(c.rtt_p95)} ms<br>Perda ${fnum(c.loss)}% · quedas curtas: ${c.drops}<br>Velocidade mediana: ${c.spd != null ? fnum(c.spd, 0) + ' km/h' : '–'}`
     + `<br>Download med ${fnum(c.dl)} / mín ${fnum(c.dl_min)} Mbps<br>Upload med ${fnum(c.ul)} / mín ${fnum(c.ul_min)} Mbps<br>Quedas de dados: ${c.no_data}`
     + (c.count ? `<hr><b>Amostras de rádio: ${c.count}</b><br>RSRP med ${fnum(c.rsrp)} / mín ${fnum(c.rsrp_min)} dBm<br>SINR med ${fnum(c.sinr)} / mín ${fnum(c.sinr_min)} dB<br>RSRQ med ${fnum(c.rsrq)} dB<br>Sem serviço: ${c.no_service} (${fnum(c.no_service / c.count * 100)}%)<br>Tecnologia: ${rats || '–'}` : '');
 }
+const DROP_ICON = L.divIcon({ className: 'drop-ic', html: '<span></span>', iconSize: [10, 10], iconAnchor: [5, 5] });
 const OUT_ICON = L.divIcon({ className: 'out-ic', html: '<span>!</span>', iconSize: [18, 18], iconAnchor: [9, 9] });
 
 const VIEWS = {
@@ -185,13 +188,25 @@ const VIEWS = {
           .addTo(dotLayer).bindPopup(popup);
       }
     }
+    if ($('m-outages').checked) for (const d of cov.drops || []) {
+      L.marker([d.lat, d.lng], { icon: DROP_ICON, zIndexOffset: 900 }).addTo(outLayer)
+        .bindPopup(`<b>Queda curta</b><br>${esc(devName(d.device_id))}<br>${fdt(d.ts)}<br>${d.lost} pings seguidos sem resposta${d.ms != null ? ` (${fdur(d.ms)})` : ''}`);
+    }
+    if ($('m-outages').checked) for (const o of outs) {
+      // moving devices: draw the path driven while the connection was down, from where it started to where it came back
+      const path = (o.track || []).map(p => [p[1], p[2]]);
+      if (o.lat != null) path.unshift([o.lat, o.lng]);
+      if (o.end_lat != null) path.push([o.end_lat, o.end_lng]);
+      if (path.length > 1) L.polyline(path, { color: '#dc3c3d', weight: 4, opacity: 0.9, dashArray: '8 6' }).addTo(outLayer)
+        .bindPopup(`<b>Trajeto durante a queda</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)} · ${fdur(o.duration_ms)}${o.speed ? `<br>Velocidade média ${fnum(o.speed.avg, 0)} km/h` : ''}`);
+    }
     if ($('m-outages').checked) for (const o of outs.filter(o => o.lat != null)) {
       L.marker([o.lat, o.lng], { icon: OUT_ICON, zIndexOffset: 1000 }).addTo(outLayer)
         .bindPopup(`<b>Queda de ${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)}<br>Duração: ${fdur(o.duration_ms)}`);
     }
     $('m-legend').innerHTML = legendHtml(k1, b1, RAMP1, 'sq') + (k2 ? legendHtml(k2, b2, RAMP2, 'dot') : '')
       + `<div class="lg"><span class="sw sq none"></span>sem medição desta métrica</div>`
-      + ($('m-outages').checked ? `<div class="lg"><span class="sw out"></span>queda (rádio ou dados)</div>` : '');
+      + ($('m-outages').checked ? `<div class="lg"><span class="sw out"></span>início de queda (rádio ou dados)</div><div class="lg"><span class="sw path"></span>trajeto durante a queda</div><div class="lg"><span class="sw drop"></span>queda curta (3+ pings perdidos seguidos)</div>` : '');
     if (bounds.length && !VIEWS.map.fitted) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 19 }); VIEWS.map.fitted = true; }
   },
 

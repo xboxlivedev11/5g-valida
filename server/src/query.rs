@@ -257,13 +257,58 @@ async fn records_csv(State(st): State<AppState>, u: User, Query(f): Query<Filter
 }
 
 /// Coverage grid: radio samples bucketed into square cells of `cell` metres (default 10).
+/// Position along a GPS track at time `t` (ms): linear interpolation between the surrounding fixes
+/// (if both are within 30 s), else the nearest fix within 15 s. Fixes worse than 100 m are ignored.
+/// Devices are moving (tablets in tractors): every sample is placed where it was taken, not where its minute record is.
+struct Track(Vec<(i64, f64, f64, Option<f64>)>); // (t ms, lat, lng, speed km/h)
+impl Track {
+    fn parse(v: Option<&Value>, base: i64) -> Track {
+        let mut pts: Vec<(i64, f64, f64, Option<f64>)> = v
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        let p = p.as_array()?;
+                        let acc = p.get(3).and_then(Value::as_f64).unwrap_or(0.0);
+                        if acc > 100.0 { return None; }
+                        Some((base + p.first()?.as_f64()? as i64, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?, p.get(4).and_then(Value::as_f64)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        pts.sort_by_key(|p| p.0);
+        Track(pts)
+    }
+    fn at(&self, t: i64) -> Option<(f64, f64, Option<f64>)> {
+        let v = &self.0;
+        if v.is_empty() { return None; }
+        let i = v.partition_point(|p| p.0 <= t);
+        let before = i.checked_sub(1).map(|k| v[k]);
+        let after = v.get(i).copied();
+        match (before, after) {
+            (Some(a), Some(b)) if t - a.0 <= 30_000 && b.0 - t <= 30_000 && b.0 > a.0 => {
+                let k = (t - a.0) as f64 / (b.0 - a.0) as f64;
+                Some((a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k, a.3.or(b.3)))
+            }
+            (a, b) => {
+                let best = [a, b].into_iter().flatten().min_by_key(|p| (p.0 - t).abs())?;
+                ((best.0 - t).abs() <= 15_000).then_some((best.1, best.2, best.3))
+            }
+        }
+    }
+}
+
 async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) -> ApiResult<Json<Value>> {
     let cell_m = f.cell.unwrap_or(10.0).clamp(2.0, 500.0);
     let v = st
         .db
         .call(move |c| {
             let (w, p) = f.sql("lat IS NOT NULL AND lng IS NOT NULL AND kind IN ('radio', 'service', 'active')");
-            let mut q = c.prepare(&format!("SELECT lat, lng, rat, rsrp, rsrq, sinr, kind, event, rtt, loss, dl, ul FROM records WHERE {w}"))?;
+            let mut q = c.prepare(&format!(
+                "SELECT lat, lng, rat, rsrp, rsrq, sinr, kind, event, rtt, loss, dl, ul, ts, device_id,
+                        CASE WHEN json_type(data, '$.track') = 'array' THEN data END, json_extract(data, '$.stab')
+                 FROM records WHERE {w} ORDER BY ts"
+            ))?;
             #[derive(Default)]
             struct B {
                 n: u32,
@@ -274,22 +319,94 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                 rats: HashMap<String, u32>,
                 n_active: u32,
                 no_data: u32,
+                drops: u32,
+                pings: u32,
+                lost: u32,
                 rtt: Vec<f64>,
                 loss: Vec<f64>,
                 dl: Vec<f64>,
                 ul: Vec<f64>,
+                spd: Vec<f64>,
             }
             let mut grid: HashMap<(i64, i64), B> = HashMap::new();
             let dlat = cell_m / 111_320.0;
+            let key = |lat: f64, lng: f64| {
+                let dlng = dlat / lat.to_radians().cos().max(0.01);
+                ((lat / dlat).floor() as i64, (lng / dlng).floor() as i64)
+            };
+            let mut drop_pts: Vec<Value> = vec![];
+            // runs of lost pings per device+session, carried across the per-minute records (a drop can straddle two minutes)
+            struct Run { t0: i64, last: i64, lat: f64, lng: f64, n: u32 }
+            let mut runs: HashMap<String, Run> = HashMap::new();
+            let mut finish = |grid: &mut HashMap<(i64, i64), B>, dev: &str, r: Run, end: Option<i64>| {
+                if r.n >= 3 {
+                    grid.entry(key(r.lat, r.lng)).or_default().drops += 1;
+                    drop_pts.push(json!({ "lat": r.lat, "lng": r.lng, "ts": r.t0, "device_id": dev, "lost": r.n, "ms": end.map(|e| e - r.t0) }));
+                }
+            };
             let mut rows = q.query(params_from_iter(p))?;
             while let Some(r) = rows.next()? {
                 let (lat, lng): (f64, f64) = (r.get(0)?, r.get(1)?);
-                let dlng = dlat / lat.to_radians().cos().max(0.01);
-                let b = grid.entry(((lat / dlat).floor() as i64, (lng / dlng).floor() as i64)).or_default();
                 let kind: String = r.get(6)?;
                 let event: Option<String> = r.get(7)?;
-                if event.as_deref() == Some("data_lost") { b.no_data += 1; }
+                let ts: i64 = r.get(12)?;
                 if kind == "active" {
+                    // a probe minute recorded while a continuous test ran is already counted, sample by sample, by that test
+                    if r.get::<_, Option<String>>(15)?.is_some() { continue; }
+                    if let Some(data) = r.get::<_, Option<String>>(14)? {
+                        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                        let trk = Track::parse(d.get("track"), ts);
+                        let samples = d.get("samples").and_then(Value::as_array).cloned().unwrap_or_default();
+                        let dev: String = r.get(13)?;
+                        let rk = format!("{dev}|{}", d.get("session").and_then(Value::as_str).unwrap_or(""));
+                        let gap = d.get("interval_ms").and_then(Value::as_i64).unwrap_or(5000).max(1000) * 3;
+                        for s in &samples {
+                            let Some(s) = s.as_array() else { continue };
+                            let t = ts + s.first().and_then(Value::as_f64).unwrap_or(0.0) as i64;
+                            let rtt = s.get(1).and_then(Value::as_f64);
+                            let (la, ln, sp) = trk.at(t).unwrap_or((lat, lng, None));
+                            let b = grid.entry(key(la, ln)).or_default();
+                            b.pings += 1;
+                            match rtt {
+                                Some(x) => {
+                                    b.rtt.push(x);
+                                    if let Some(r) = runs.remove(&rk) { finish(&mut grid, &dev, r, Some(t)); }
+                                }
+                                None => {
+                                    b.lost += 1;
+                                    match runs.get_mut(&rk) {
+                                        Some(r) if t - r.last <= gap => { r.n += 1; r.last = t; }
+                                        _ => {
+                                            if let Some(r) = runs.remove(&rk) { finish(&mut grid, &dev, r, None); }
+                                            runs.insert(rk.clone(), Run { t0: t, last: t, lat: la, lng: ln, n: 1 });
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(x) = sp { grid.entry(key(la, ln)).or_default().spd.push(x); }
+                        }
+                        // throughput per second under load, each second where it was measured
+                        let up = d.get("load").and_then(Value::as_str) == Some("up");
+                        if let Some(m) = d.get("mbps").and_then(Value::as_array) {
+                            for (i, v) in m.iter().enumerate() {
+                                let Some(v) = v.as_f64() else { continue };
+                                let (la, ln, _) = trk.at(ts + (i as i64 + 1) * 1000).unwrap_or((lat, lng, None));
+                                let b = grid.entry(key(la, ln)).or_default();
+                                if up { b.ul.push(v) } else { b.dl.push(v) }
+                            }
+                        }
+                        let b = grid.entry(key(lat, lng)).or_default();
+                        b.n_active += 1;
+                        if samples.is_empty() {
+                            // e.g. a full test with a track: one value, at the position where it started
+                            if let Some(x) = r.get::<_, Option<f64>>(8)? { b.rtt.push(x); }
+                            if let Some(x) = r.get::<_, Option<f64>>(9)? { b.loss.push(x); }
+                            if let Some(x) = r.get::<_, Option<f64>>(10)? { b.dl.push(x); }
+                            if let Some(x) = r.get::<_, Option<f64>>(11)? { b.ul.push(x); }
+                        }
+                        continue;
+                    }
+                    let b = grid.entry(key(lat, lng)).or_default();
                     b.n_active += 1;
                     if let Some(x) = r.get::<_, Option<f64>>(8)? { b.rtt.push(x); }
                     if let Some(x) = r.get::<_, Option<f64>>(9)? { b.loss.push(x); }
@@ -297,6 +414,9 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                     if let Some(x) = r.get::<_, Option<f64>>(11)? { b.ul.push(x); }
                     continue;
                 }
+                let b = grid.entry(key(lat, lng)).or_default();
+                if event.as_deref() == Some("data_lost") { b.no_data += 1; continue; }
+                if kind == "service" && event.as_deref() != Some("service_lost") { continue; }
                 b.n += 1;
                 let rat: Option<String> = r.get(2)?;
                 if rat.as_deref() == Some("NONE") || event.as_deref() == Some("service_lost") {
@@ -307,38 +427,50 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                 if let Some(x) = r.get::<_, Option<f64>>(5)? { b.sinr.push(x); }
                 if let Some(rat) = rat { *b.rats.entry(rat).or_default() += 1; }
             }
+            for (k, r) in runs.drain() {
+                let dev = k.split('|').next().unwrap_or("").to_string();
+                finish(&mut grid, &dev, r, None); // still lost at the end of the data
+            }
             fn med(v: &mut [f64]) -> Option<f64> {
                 if v.is_empty() { return None; }
                 v.sort_by(|a, b| a.total_cmp(b));
                 Some(v[v.len() / 2])
             }
-            let min = |v: &[f64]| v.iter().copied().reduce(f64::min);
-            let max = |v: &[f64]| v.iter().copied().reduce(f64::max);
-            let mean = |v: &[f64]| if v.is_empty() { None } else { Some(v.iter().sum::<f64>() / v.len() as f64) };
             fn pct(v: &mut [f64], p: f64) -> Option<f64> {
                 if v.is_empty() { return None; }
                 v.sort_by(|a, b| a.total_cmp(b));
                 Some(v[((v.len() as f64 * p) as usize).min(v.len() - 1)])
             }
+            let min = |v: &[f64]| v.iter().copied().reduce(f64::min);
             let cells: Vec<Value> = grid
                 .into_iter()
                 .map(|((i, j), mut b)| {
                     let lat0 = i as f64 * dlat;
                     let dlng = dlat / (lat0 + dlat / 2.0).to_radians().cos().max(0.01);
+                    // loss: individual pings where there are some, else the minute summaries (older records)
+                    let loss = if b.pings > 0 {
+                        Some(b.lost as f64 / b.pings as f64 * 100.0)
+                    } else if b.loss.is_empty() {
+                        None
+                    } else {
+                        Some(b.loss.iter().sum::<f64>() / b.loss.len() as f64)
+                    };
                     json!({
                         "s": lat0, "w": j as f64 * dlng, "n": lat0 + dlat, "e": (j + 1) as f64 * dlng,
                         "count": b.n, "no_service": b.no_service,
                         "rsrp": med(&mut b.rsrp), "rsrp_min": min(&b.rsrp),
                         "rsrq": med(&mut b.rsrq), "sinr": med(&mut b.sinr), "sinr_min": min(&b.sinr),
                         "rats": b.rats,
-                        "n_active": b.n_active, "no_data": b.no_data,
-                        "rtt": med(&mut b.rtt), "rtt_p95": pct(&mut b.rtt, 0.95),
-                        "loss": mean(&b.loss), "loss_max": max(&b.loss),
+                        "n_active": b.n_active, "no_data": b.no_data, "drops": b.drops, "pings": b.pings, "lost": b.lost,
+                        "rtt": med(&mut b.rtt), "rtt_p95": pct(&mut b.rtt, 0.95), "loss": loss,
                         "dl": med(&mut b.dl), "dl_min": min(&b.dl), "ul": med(&mut b.ul), "ul_min": min(&b.ul),
+                        "spd": med(&mut b.spd),
                     })
                 })
                 .collect();
-            Ok(json!({ "cell_m": cell_m, "cells": cells }))
+            drop_pts.sort_by_key(|d| std::cmp::Reverse(d["ts"].as_i64().unwrap_or(0)));
+            drop_pts.truncate(5000);
+            Ok(json!({ "cell_m": cell_m, "cells": cells, "drops": drop_pts }))
         })
         .await?;
     Ok(Json(v))
@@ -372,6 +504,11 @@ async fn outages(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) 
                         let start = o["start"].as_i64().unwrap_or(ts);
                         o["end"] = json!(ts);
                         o["duration_ms"] = json!(ts - start);
+                        // moving devices: where the outage ended and the path driven while it lasted
+                        o["end_lat"] = json!(lat);
+                        o["end_lng"] = json!(lng);
+                        if let Some(t) = data.get("track") { o["track"] = t.clone(); o["track_base"] = json!(ts); } // track offsets are relative to the record ts
+                        if let Some(sp) = data.get("speed") { o["speed"] = sp.clone(); }
                         out.push(o);
                     }
                 }

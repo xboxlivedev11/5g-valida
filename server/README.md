@@ -79,6 +79,17 @@ or upload load measured every second. One `active` record per minute (`test: "st
 drops (≥3 consecutive losses) and the longest gap. Pings use `no-cors`, so any HTTP reply counts as
 received: a Cloudflare 429 throttle is not network loss. Cloudflare refuses `__down` ≥ 10 MB (429): use 8 MB chunks.
 
+## Moving devices
+
+Most devices move (tablets in tractors, ~20 km/h = 5.5 m/s, ~330 m per minute), so the `loc` of a record alone is not
+enough. Records also carry `track: [[offset_ms_from_record_ts, lat, lng, acc_m, speed_kmh|null], ...]` (GPS fixes,
+thinned to >= 2 s or >= 5 m) and `speed: {avg, max}`. Events take the position of the moment they happened:
+`data_lost` at the first failed probe (not at detection), `data_restored` with `lost_loc` and the track driven
+during the outage, full tests with `loc` (start) and `loc_end`. The coverage map places every individual ping and
+every per-second throughput value at its interpolated position (fixes worse than 100 m ignored), joins runs of
+lost pings across minute records into one short drop (3+ consecutive), and draws each outage as the path driven.
+A probe minute recorded during a continuous test carries `stab` and is not counted twice.
+
 ## Unattended collector (opened silently by the MDM)
 
 Link (dashboard *Dispositivos → Coletor web automático*): `index.html#token=<code>&name=<device>&auto=1[&int=1000][&up=30]`.
