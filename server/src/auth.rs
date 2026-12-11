@@ -62,7 +62,7 @@ pub fn bootstrap_admin(c: &mut Connection, note: &std::path::Path) -> rusqlite::
         )?;
         audit(c, None, "user.bootstrap", "admin")?;
         let _ = std::fs::write(note,format!("usuario: admin\nsenha: {pw}\n(troque a senha no primeiro acesso e apague este arquivo)\n"));
-        warn!("created initial user 'admin' with password: {pw}");
+        warn!("created initial user 'admin'; password written to {}", note.display());
     }
     Ok(())
 }
@@ -95,7 +95,12 @@ pub struct User {
 }
 pub struct Admin(pub User);
 
+/// Session token from `Authorization: Bearer <t>` (dashboard on GitHub Pages, cross-origin) or the
+/// `vs` cookie (dashboard served by this server).
 fn token_from(headers: &HeaderMap) -> Option<String> {
+    if let Some(t) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
+        return Some(t.trim().to_string());
+    }
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -186,7 +191,7 @@ async fn login(State(st): State<AppState>, Json(l): Json<Login>) -> ApiResult<Re
     };
     st.login_guard.ok(&username);
     let cookie = format!("{COOKIE}={tok}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}", hours * 3600);
-    let mut resp = Json(json!({ "username": username, "role": role })).into_response();
+    let mut resp = Json(json!({ "username": username, "role": role, "token": tok })).into_response();
     resp.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     Ok(resp)
 }

@@ -33,6 +33,25 @@ pub fn routes() -> Router<AppState> {
         .route("/api/outages", get(outages))
         .route("/api/ledger/verify", post(verify_ledger))
         .route("/api/enroll-token", get(enroll_token))
+        .route("/api/stability", get(stability))
+}
+
+/// Continuous-test records (start / per-minute chunks with raw samples / summary) in the window.
+async fn stability(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) -> ApiResult<Json<Value>> {
+    let v = st
+        .db
+        .call(move |c| {
+            let f = Filter { kind: Some("active".into()), rat: None, ..f };
+            let (w, p) = f.sql("json_extract(data, '$.test') LIKE 'stability%'");
+            let mut q = c.prepare(&format!("SELECT device_id, ts, data FROM records WHERE {w} ORDER BY ts LIMIT 20000"))?;
+            let rows = q.query_map(params_from_iter(p), |r| {
+                let data: String = r.get(2)?;
+                Ok(json!({ "device_id": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "data": serde_json::from_str::<Value>(&data).unwrap_or(Value::Null) }))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
 }
 
 /// Admin-only: the enrollment code, to build the web collector setup link (also what SOTI pushes to the apps).

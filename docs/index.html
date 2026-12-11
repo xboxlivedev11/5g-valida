@@ -2,39 +2,71 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light only">
-<meta name="theme-color" content="#ffffff">
-<title>Teste 5G – Terminal Santos/Guarujá</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="css/style.css">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>5G Valida – Coletor</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="css/collector.css">
 </head>
-<body class="op">
-<header><h1>Teste 5G · Terminal</h1><a href="admin.html" style="font-size:12px;color:#5b6575">Admin</a></header>
-<div class="metrics">
-  <div class="metric" id="m-ping"><b>–</b><span>Ping ms</span></div>
-  <div class="metric" id="m-jitter"><b>–</b><span>Jitter ms</span></div>
-  <div class="metric" id="m-down"><b>–</b><span>Down Mbps</span></div>
-  <div class="metric" id="m-up"><b>–</b><span>Up Mbps</span></div>
+<body>
+<div id="setup" hidden>
+  <h1>5G Valida · Coletor</h1>
+  <p class="mut">Mede continuamente a conectividade, a latência e a velocidade deste aparelho e registra cada queda com local e horário. Os dados são assinados pelo aparelho e não podem ser alterados depois.</p>
+  <form id="setup-form">
+    <label>Nome deste aparelho<input id="s-name" maxlength="80" required placeholder="ex.: Tablet RTG 07"></label>
+    <label>Código de cadastro<input id="s-token" required autocomplete="off" placeholder="vem no link do administrador"></label>
+    <button class="btn pri">Cadastrar e iniciar</button>
+    <div class="err" id="s-err"></div>
+  </form>
+  <p class="mut"><a href="admin.html">Painel administrativo</a></p>
 </div>
-<div class="bar"><i id="prog"></i></div>
-<div class="status"><span id="status">Iniciando teste…</span> <span id="target" class="tgt" hidden></span> <span id="pending" class="tgt backend" hidden></span></div>
-<div class="where"><strong>Onde você está?</strong><button class="btn" id="skip">Pular</button></div>
-<div class="chips" id="chips"></div>
-<div id="map"></div>
-<div class="actions">
-  <div class="hint" id="hint">Escolha a zona e/ou toque no mapa</div>
-  <button class="btn pri" id="confirm" disabled>Confirmar</button>
+
+<div id="run" hidden>
+  <div class="state" id="state">…</div>
+  <div class="grid">
+    <div><b id="g-rtt">–</b><span>Latência ms</span></div>
+    <div><b id="g-loss">–</b><span>Perda %</span></div>
+    <div><b id="g-dl">–</b><span>↓ Mbps</span></div>
+    <div><b id="g-ul">–</b><span>↑ Mbps</span></div>
+  </div>
+  <div class="warn" id="warn" hidden></div>
+
+  <div class="card">
+    <label>Local / observação (opcional, vai junto em cada medição)<input id="note" maxlength="80" placeholder="ex.: Ponto 1.2, Armazém"></label>
+    <div class="row">
+      <button class="btn pri" id="speed">Teste completo agora</button>
+      <label class="inline">Servidor <select id="target"><option value="cloudflare">Cloudflare</option><option value="server">Servidor próprio</option></select></label>
+      <label class="inline">Automático a cada <select id="every"><option value="0">nunca</option><option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">60 min</option></select></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Teste contínuo · estabilidade</h2>
+    <p class="mut">Mede sem parar (até 4 vezes por segundo): mostra cada pico de latência, cada pacote perdido e cada queda, e opcionalmente a vazão segundo a segundo sob carga.</p>
+    <div class="row">
+      <label class="inline">Duração <select id="st-dur"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="60">1 h</option><option value="480">8 h</option><option value="0">até parar</option></select></label>
+      <label class="inline">Intervalo <select id="st-int"><option value="1000" selected>1 s</option><option value="500">0,5 s</option><option value="250">0,25 s</option></select></label>
+      <label class="inline">Carga <select id="st-load"><option value="">sem carga</option><option value="down">download contínuo</option><option value="up">upload contínuo</option></select></label>
+    </div>
+    <p class="mut" id="st-loadwarn" hidden>⚠ Carga contínua consome muitos dados (pode passar de 1 GB por hora) e ocupa a célula: use com moderação.</p>
+    <button class="btn pri" id="st-go">Iniciar teste contínuo</button>
+    <div class="stgrid" id="st-stats" hidden></div>
+    <div id="st-lat" class="chart" hidden></div>
+    <div id="st-tp" class="chart" hidden></div>
+  </div>
+
+  <ul class="info">
+    <li>Aparelho: <b id="i-name"></b></li>
+    <li>Rede: <b id="i-net">–</b></li>
+    <li>Localização: <b id="i-loc">–</b></li>
+    <li>Aguardando envio: <b id="i-queue">0</b> · último envio: <b id="i-sent">–</b> <button class="btn sm" id="send-now">Enviar agora</button></li>
+    <li>Tela sempre ligada: <b id="i-wake">–</b></li>
+  </ul>
+  <div class="log" id="log"></div>
 </div>
-<div class="done" id="done">
-  <div class="ok">✓</div><h1>Teste enviado!</h1>
-  <div class="sum" id="sum"></div>
-  <button class="btn pri" id="again" style="min-width:220px">Fazer outro teste</button>
-</div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="config.js"></script>
-<script src="js/common.js"></script>
-<script src="js/speedtest.js"></script>
-<script src="js/operator.js"></script>
+<script src="js/tschart.js"></script>
+<script src="js/collector.js"></script>
+<script src="js/stability.js"></script>
 </body>
 </html>

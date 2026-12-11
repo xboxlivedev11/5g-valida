@@ -1,8 +1,8 @@
 {
-  "name": "5G Valida – Coletor web",
+  "name": "5G Valida – Coletor",
   "short_name": "5G Valida",
-  "start_url": "/m/",
-  "scope": "/m/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#0d1117",
   "theme_color": "#0d1117",

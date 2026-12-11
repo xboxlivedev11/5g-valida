@@ -1,0 +1,262 @@
+'use strict';
+// 5G Valida collector (GitHub Pages). Protocol: server/README.md.
+// - Device identity: non-extractable ECDSA P-256 key (WebCrypto, kept in IndexedDB); every upload is signed.
+// - Every 5 s: reachability probe. Cloudflare first, Google as fallback. Never through the tunnel
+//   (the tunnel has monthly request/bandwidth limits; only the batched uploads use it).
+// - 3 consecutive failed rounds = 'data_lost' (stamped at the first failure); first success = 'data_restored'.
+// - Every minute: 'active' record with p50/p95/loss of that minute + location + network type + note.
+// - Full test (manual or every N min): 13 pings + 5 s download + 5 s upload against Cloudflare (default) or our server.
+// - Records are queued locally and uploaded in signed batches every 10 min (and on demand / after an outage).
+const $ = id => document.getElementById(id);
+const f1 = n => n == null ? '–' : n.toFixed(1);
+const now = () => Date.now();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const LS = { cfg: 'vc.cfg', seq: 'vc.seq', q: 'vc.queue', every: 'vc.every', target: 'vc.target', note: 'vc.note' };
+const MAXQ = 12000;                 // ~8 days of minute records while the server is unreachable
+const UPLOAD_MS = 10 * 60_000;
+const CF = 'https://speed.cloudflare.com';
+const rnd = () => Math.random();
+
+// ---------- key storage ----------
+function idb() {
+  return new Promise((res, rej) => { const r = indexedDB.open('valida', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+}
+async function idbGet(k) { const db = await idb(); return new Promise((res, rej) => { const r = db.transaction('k').objectStore('k').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function idbPut(k, v) { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+
+let cfg = JSON.parse(localStorage.getItem(LS.cfg) || 'null'), keys = null;
+
+// ---------- record queue ----------
+const readQ = () => { try { return JSON.parse(localStorage.getItem(LS.q)) || []; } catch (e) { return []; } };
+const writeQ = q => localStorage.setItem(LS.q, JSON.stringify(q.length > MAXQ ? q.slice(-MAXQ) : q));
+function addRecord(r) {
+  // counter first: a crash can only leave a gap (visible as "Faltando"), never reuse a seq (silent loss)
+  const seq = Number(localStorage.getItem(LS.seq) || 0) + 1;
+  localStorage.setItem(LS.seq, String(seq));
+  const note = $('note').value.trim();
+  const q = readQ(); q.push({ seq, ts: now(), ...(note ? { note } : {}), ...r }); writeQ(q);
+  $('i-queue').textContent = q.length;
+  if (q.length >= 300) upload();
+}
+
+async function api(method, path, body, headers = {}, ms = 20000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try {
+    const r = await apiFetch(path, { method, body, headers, signal: c.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { status: r.status });
+    return j;
+  } finally { clearTimeout(t); }
+}
+
+let uploading = false;
+async function upload() {
+  if (uploading || !cfg || !keys) return; uploading = true;
+  try {
+    for (let i = 0; i < 50; i++) {
+      const q = readQ(); if (!q.length) break;
+      const batch = q.slice(0, 1000);
+      const body = JSON.stringify({ device_id: cfg.id, created_ms: now(), info: { app_version: 'web-2', os: navigator.userAgent.slice(0, 80), name: cfg.name }, records: batch });
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(body));
+      await api('POST', '/api/v1/ingest', body, { 'content-type': 'application/json', 'x-device-id': cfg.id, 'x-signature': b64(sig) });
+      const rest = readQ(); rest.splice(0, batch.length); writeQ(rest);
+      $('i-sent').textContent = new Date().toLocaleTimeString('pt-BR');
+    }
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) warnFixed = 'Servidor recusou este aparelho: ' + e.message;
+    else log('envio adiado (servidor inacessível)');
+  } finally { uploading = false; $('i-queue').textContent = readQ().length; }
+}
+
+// ---------- setup ----------
+const hashToken = new URLSearchParams(location.hash.slice(1)).get('token');
+if (hashToken) history.replaceState(null, '', location.pathname);
+
+$('setup-form').addEventListener('submit', async e => {
+  e.preventDefault(); $('s-err').textContent = '';
+  try {
+    keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const id = 'web-' + crypto.randomUUID();
+    const pub = b64(await crypto.subtle.exportKey('spki', keys.publicKey));
+    const name = $('s-name').value.trim();
+    await api('POST', '/api/v1/enroll', JSON.stringify({ device_id: id, pubkey: pub, token: $('s-token').value.trim(), name, platform: 'web', model: navigator.platform || '', os: navigator.userAgent.slice(0, 80), app_version: 'web-2' }), { 'content-type': 'application/json' });
+    await idbPut('keys', keys);
+    cfg = { id, name }; localStorage.setItem(LS.cfg, JSON.stringify(cfg)); localStorage.setItem(LS.seq, '0');
+    start();
+  } catch (err) { $('s-err').textContent = 'Falha no cadastro: ' + err.message; }
+});
+
+// ---------- measurement ----------
+let window_ = [], fails = 0, lost = null, lastOk = null, loc = null, wake = null, lastSpeed = 0, warnFixed = '', testing = false;
+function netInfo() { const c = navigator.connection; return c ? { type: c.type || null, eff: c.effectiveType || null } : null; }
+function freshLoc() { return loc && now() - loc.at < 60_000 ? { lat: loc.lat, lng: loc.lng, acc: loc.acc } : undefined; }
+
+async function timed(url, opts = {}, ms = 3000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms), a = performance.now();
+  try { const r = await fetch(url, { cache: 'no-store', signal: c.signal, ...opts }); if (opts.mode !== 'no-cors' && !r.ok) throw new Error('HTTP ' + r.status); await r.arrayBuffer(); return performance.now() - a; }
+  finally { clearTimeout(t); }
+}
+
+async function probe() {
+  if (testing) return; // don't measure latency while our own speed test saturates the link
+  let rtt = null, via = null;
+  try { rtt = await timed(`${CF}/__down?bytes=0&_=${rnd()}`, { mode: 'no-cors' }); via = 'cf'; }
+  catch (e) { try { await timed(`https://www.google.com/generate_204?_=${rnd()}`, { mode: 'no-cors' }); via = 'gg'; } catch (e2) {} }
+  if (via) {
+    window_.push({ rtt, via }); fails = 0; lastOk = now();
+    if (lost) {
+      addRecord({ kind: 'service', event: 'data_restored', loc: freshLoc(), net: netInfo(), down_ms: now() - lost.at });
+      log(`conexão restabelecida após ${Math.round((now() - lost.at) / 1000)} s`); lost = null;
+      setTimeout(upload, 5000 + rnd() * 55_000); // spread the uploads of many devices recovering together
+    }
+    showState(true, rtt);
+  } else {
+    window_.push({ rtt: null, via: null }); fails++;
+    if (fails === 3 && !lost) {
+      lost = { at: now() - 10_000 };
+      addRecord({ ts: lost.at, kind: 'service', event: 'data_lost', loc: freshLoc(), net: netInfo(), since_ok_ms: lastOk ? now() - lastOk : null });
+      log('SEM CONEXÃO (Cloudflare e Google inacessíveis)');
+    }
+    if (fails >= 3) showState(false);
+  }
+}
+
+function minuteRecord() {
+  if (!window_.length) return;
+  const okR = window_.filter(x => x.via), rtts = okR.map(x => x.rtt).filter(x => x != null).sort((a, b) => a - b);
+  const pct = p => rtts.length ? +rtts[Math.min(rtts.length - 1, Math.floor(rtts.length * p))].toFixed(1) : null;
+  const latency = { target: 'cloudflare', sent: window_.length, recv: okR.length, p50: pct(0.5), p95: pct(0.95), loss: +((1 - okR.length / window_.length) * 100).toFixed(1), via_google: okR.filter(x => x.via === 'gg').length };
+  window_ = [];
+  addRecord({ kind: 'active', latency, loc: freshLoc(), net: netInfo() });
+  $('g-loss').textContent = f1(latency.loss);
+}
+
+// ---------- full test ----------
+const TARGETS = {
+  cloudflare: { name: 'cloudflare', hdr: {}, ping: () => `${CF}/__down?bytes=0&_=${rnd()}`, down: b => `${CF}/__down?bytes=${b}&_=${rnd()}`, up: () => `${CF}/__up?_=${rnd()}`, fetch: (u, o) => fetch(u, o) },
+  server: { name: 'server', hdr: () => ({ 'x-device-id': cfg.id }), ping: () => `/api/v1/time?_=${rnd()}`, down: b => `/api/v1/tp/down?bytes=${b}&_=${rnd()}`, up: () => `/api/v1/tp/up`, fetch: (u, o) => apiFetch(u, o) },
+};
+async function fullTest() {
+  if (testing) return;
+  testing = true; $('speed').disabled = true;
+  const T = TARGETS[$('target').value] || TARGETS.cloudflare;
+  const hdr = typeof T.hdr === 'function' ? T.hdr() : T.hdr;
+  const rec = { kind: 'active', test: 'full', loc: freshLoc(), net: netInfo() };
+  try {
+    log(`teste completo (${T.name})…`);
+    // latency: 13 requests, the first one warms the connection
+    const t = []; let lostN = 0;
+    for (let i = 0; i < 13; i++) {
+      const a = performance.now();
+      try {
+        const c = new AbortController(), to = setTimeout(() => c.abort(), 3000);
+        const r = await T.fetch(T.ping(), { headers: hdr, cache: 'no-store', signal: c.signal }); await r.arrayBuffer(); clearTimeout(to);
+        if (i > 0) t.push(performance.now() - a);
+      } catch (e) { lostN++; }
+    }
+    const s = [...t].sort((a, b) => a - b);
+    let jit = 0; for (let i = 1; i < t.length; i++) jit += Math.abs(t[i] - t[i - 1]);
+    rec.latency = { target: T.name, sent: 13, recv: 13 - lostN, p50: s.length ? +s[Math.floor(s.length / 2)].toFixed(1) : null, p95: s.length ? +s[Math.min(s.length - 1, Math.floor(s.length * 0.95))].toFixed(1) : null, jitter: t.length > 1 ? +(jit / (t.length - 1)).toFixed(1) : null, loss: +(lostN / 13 * 100).toFixed(1) };
+    $('g-rtt').textContent = f1(rec.latency.p50); $('g-loss').textContent = f1(rec.latency.loss);
+    if (lostN >= 11) throw new Error('servidor de teste inacessível');
+
+    const transfer = async (worker, ms) => {
+      let bytes = 0, b0 = 0; const ctrl = new AbortController(), t0 = performance.now();
+      const warm = setTimeout(() => { b0 = bytes; }, 800); // ignore TCP slow start
+      const stop = setTimeout(() => ctrl.abort(), ms);
+      await Promise.all([0, 1, 2, 3].map(() => worker(n => { bytes += n; }, ctrl.signal).catch(() => {})));
+      clearTimeout(warm); clearTimeout(stop);
+      const el = (performance.now() - t0) / 1000;
+      return el > 1.3 ? (bytes - b0) * 8 / (el - 0.8) / 1e6 : bytes * 8 / el / 1e6;
+    };
+    const dl = await transfer(async (add, signal) => {
+      while (!signal.aborted) {
+        const r = await T.fetch(T.down(8_000_000) /* Cloudflare answers 429 at >= 10 MB */, { headers: hdr, cache: 'no-store', signal });
+        const rd = r.body.getReader();
+        for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); }
+      }
+    }, 5000);
+    $('g-dl').textContent = f1(dl);
+    const blk = new Blob([crypto.getRandomValues(new Uint8Array(65536))]), chunk = new Blob(Array(32).fill(blk)); // 2 MiB
+    const ul = await transfer((add, signal) => new Promise(resolve => {
+      const send = () => {
+        if (signal.aborted) return resolve();
+        const x = new XMLHttpRequest(); let last = 0;
+        x.open('POST', (T.name === 'server' ? APP_CONFIG.API_BASE : '') + T.up());
+        for (const [k, v] of Object.entries({ ...hdr, ...(T.name === 'server' ? { 'ngrok-skip-browser-warning': '1' } : {}) })) x.setRequestHeader(k, v);
+        x.upload.onprogress = e => { add(e.loaded - last); last = e.loaded; };
+        x.onload = send; x.onerror = resolve;
+        signal.addEventListener('abort', () => { x.abort(); resolve(); }, { once: true });
+        x.send(chunk);
+      };
+      send();
+    }), 5000);
+    $('g-ul').textContent = f1(ul);
+    rec.throughput = { target: T.name, dl: +dl.toFixed(1), ul: +ul.toFixed(1), secs: 5 };
+    log(`↓ ${f1(dl)} ↑ ${f1(ul)} Mbps · latência ${f1(rec.latency.p50)} ms · perda ${f1(rec.latency.loss)}%`);
+  } catch (e) {
+    rec.event = 'test_failed'; rec.error = String(e.message || e).slice(0, 120);
+    log('teste falhou: ' + rec.error);
+  } finally {
+    addRecord(rec);
+    lastSpeed = now(); testing = false; $('speed').disabled = false;
+  }
+}
+
+// ---------- UI ----------
+function log(m) { const d = document.createElement('div'); d.textContent = new Date().toLocaleTimeString('pt-BR') + '  ' + m; $('log').prepend(d); while ($('log').childNodes.length > 80) $('log').lastChild.remove(); }
+function showState(up, rtt) {
+  $('state').className = 'state ' + (up ? 'up' : 'down');
+  $('state').textContent = up ? 'CONECTADO' : 'SEM CONEXÃO';
+  if (rtt != null) $('g-rtt').textContent = f1(rtt);
+  const n = netInfo();
+  $('i-net').textContent = n ? [n.type, n.eff].filter(Boolean).join(' · ') || 'desconhecida' : 'não informada pelo navegador';
+  const w = warnFixed ? [warnFixed] : [];
+  if (n?.type === 'wifi') w.push('⚠ Aparelho no Wi-Fi: as medições não representam o 5G.');
+  if (!wake && 'wakeLock' in navigator) w.push('⚠ A tela pode desligar e pausar as medições: toque na tela.');
+  if (!loc) w.push('⚠ Sem localização: permita o acesso à localização para mapear as quedas.');
+  $('warn').hidden = !w.length; $('warn').textContent = w.join('\n');
+}
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; $('i-wake').textContent = 'não'; }); } } catch (e) {}
+  $('i-wake').textContent = wake ? 'sim' : ('wakeLock' in navigator ? 'não' : 'não suportado');
+}
+document.addEventListener('click', keepAwake);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+for (const [id, key, def] of [['every', LS.every, '30'], ['target', LS.target, 'cloudflare'], ['note', LS.note, '']]) {
+  $(id).value = localStorage.getItem(key) ?? def;
+  $(id).addEventListener('change', () => localStorage.setItem(key, $(id).value));
+}
+$('speed').addEventListener('click', fullTest);
+$('send-now').addEventListener('click', upload);
+
+async function battery() { try { const b = await navigator.getBattery(); return { level: Math.round(b.level * 100), charging: b.charging }; } catch (e) { return null; } }
+function showSetup() { $('run').hidden = true; $('setup').hidden = false; if (hashToken) $('s-token').value = hashToken; }
+
+async function start() {
+  keys = keys || await idbGet('keys').catch(() => null);
+  if (!keys) { localStorage.removeItem(LS.cfg); cfg = null; return showSetup(); }
+  $('setup').hidden = true; $('run').hidden = false; $('i-name').textContent = cfg.name;
+  $('i-queue').textContent = readQ().length;
+  if (navigator.geolocation) navigator.geolocation.watchPosition(
+    p => { loc = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, at: now() }; $('i-loc').textContent = `±${Math.round(p.coords.accuracy)} m`; },
+    e => { $('i-loc').textContent = 'indisponível (' + e.message + ')'; }, { enableHighAccuracy: true, maximumAge: 10_000 });
+  keepAwake();
+  addRecord({ kind: 'heartbeat', event: 'start', net: netInfo() });
+  log('coletor iniciado');
+  probe(); setInterval(probe, 5000);
+  let lastMin = Math.floor(now() / 60000);
+  lastSpeed = now(); // first automatic full test after one interval
+  setInterval(async () => {
+    const m = Math.floor(now() / 60000);
+    if (m !== lastMin) { lastMin = m; minuteRecord(); if (m % 5 === 0) addRecord({ kind: 'heartbeat', battery: await battery(), net: netInfo() }); }
+    const every = +$('every').value;
+    if (every && now() - lastSpeed > every * 60_000 && !lost) fullTest();
+  }, 1000);
+  setTimeout(upload, 3000); setInterval(upload, UPLOAD_MS);
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (!window.isSecureContext || !crypto.subtle) document.body.innerHTML = '<p style="padding:20px">Este coletor precisa de HTTPS.</p>';
+else if (cfg) start(); else showSetup();

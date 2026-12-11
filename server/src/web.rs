@@ -35,31 +35,38 @@ pub async fn tls_config(dir: &Path, names: &[String]) -> RustlsConfig {
     RustlsConfig::from_pem_file(cert, key).await.expect("load TLS certificate")
 }
 
+// The pages live in docs/ (also published by GitHub Pages): one copy, two ways to serve it.
 macro_rules! asset {
-    ($path:literal, $mime:literal) => {
-        (include_bytes!(concat!("../web/", $path)).as_slice(), $mime)
+    ($path:literal, $mime:expr) => {
+        (include_bytes!(concat!("../../docs/", $path)).as_slice(), $mime)
     };
 }
 
 fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
+    const JS: &str = "text/javascript; charset=utf-8";
+    const CSS: &str = "text/css; charset=utf-8";
+    const HTML: &str = "text/html; charset=utf-8";
     Some(match name {
-        "index.html" => asset!("index.html", "text/html; charset=utf-8"),
-        "app.js" => asset!("app.js", "text/javascript; charset=utf-8"),
-        "app.css" => asset!("app.css", "text/css; charset=utf-8"),
-        "leaflet.js" => asset!("vendor/leaflet.js", "text/javascript; charset=utf-8"),
-        "leaflet.css" => asset!("vendor/leaflet.css", "text/css; charset=utf-8"),
-        // web collector (backup client for any device with a browser)
-        "m/index.html" => asset!("m/index.html", "text/html; charset=utf-8"),
-        "m/app.js" => asset!("m/app.js", "text/javascript; charset=utf-8"),
-        "m/app.css" => asset!("m/app.css", "text/css; charset=utf-8"),
-        "m/sw.js" => asset!("m/sw.js", "text/javascript; charset=utf-8"),
-        "m/manifest.json" => asset!("m/manifest.json", "application/manifest+json"),
+        "" | "index.html" => asset!("index.html", HTML),
+        "admin.html" => asset!("admin.html", HTML),
+        "config.js" => asset!("config.js", JS),
+        "sw.js" => asset!("sw.js", JS),
+        "manifest.json" => asset!("manifest.json", "application/manifest+json"),
+        "js/collector.js" => asset!("js/collector.js", JS),
+        "js/stability.js" => asset!("js/stability.js", JS),
+        "js/tschart.js" => asset!("js/tschart.js", JS),
+        "js/admin.js" => asset!("js/admin.js", JS),
+        "css/collector.css" => asset!("css/collector.css", CSS),
+        "css/admin.css" => asset!("css/admin.css", CSS),
+        "vendor/leaflet.js" => asset!("vendor/leaflet.js", JS),
+        "vendor/leaflet.css" => asset!("vendor/leaflet.css", CSS),
         _ => return None,
     })
 }
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data: https://server.arcgisonline.com; connect-src 'self'; worker-src 'self'; manifest-src 'self'; \
+    img-src 'self' data: blob: https://server.arcgisonline.com; \
+    connect-src 'self' https://speed.cloudflare.com https://www.google.com; worker-src 'self'; manifest-src 'self'; \
     frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 async fn serve(name: &str) -> Response {
@@ -79,17 +86,10 @@ async fn serve(name: &str) -> Response {
     }
 }
 
+async fn page(axum::extract::Path(p): axum::extract::Path<String>) -> Response {
+    serve(&p).await
+}
+
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/", get(|| serve("index.html")))
-        .route("/app.js", get(|| serve("app.js")))
-        .route("/app.css", get(|| serve("app.css")))
-        .route("/vendor/leaflet.js", get(|| serve("leaflet.js")))
-        .route("/vendor/leaflet.css", get(|| serve("leaflet.css")))
-        .route("/m", get(|| async { axum::response::Redirect::permanent("/m/") }))
-        .route("/m/", get(|| serve("m/index.html")))
-        .route("/m/app.js", get(|| serve("m/app.js")))
-        .route("/m/app.css", get(|| serve("m/app.css")))
-        .route("/m/sw.js", get(|| serve("m/sw.js")))
-        .route("/m/manifest.json", get(|| serve("m/manifest.json")))
+    Router::new().route("/", get(|| serve(""))).route("/{*path}", get(page))
 }

@@ -1,9 +1,14 @@
 # 5G Valida server
 
 Rust server that receives signed measurements from the field devices, stores them tamper-evidently,
-answers active tests and serves the admin dashboard (pt-BR). Single binary; the dashboard is embedded.
+answers active tests and serves the pages (pt-BR). Single binary.
 
-Runs on a dedicated Android phone (Motorola ThinkPhone) on the intranet, or on any Windows/Linux box for development.
+The pages live in `docs/`: GitHub Pages publishes them (collector `index.html`, dashboard `admin.html`)
+and the server embeds the same files, so there is one copy. From GitHub Pages the pages call the server
+through the ngrok tunnel (`docs/config.js`, `TUNNEL_URL`); served by the server itself they use same-origin.
+
+Current deployment: haswell, `start.ps1` (server on `127.0.0.1:3000` + `ngrok http 3000`).
+Also runs on the Android phone (ThinkPhone) or any Windows/Linux box.
 
 ## Run
 
@@ -12,12 +17,16 @@ cargo run -- --data ./data
 ```
 
 First run creates in `data/`:
-- `config.json`: listen addresses, `enroll_token` (pushed to devices via SOTI), TLS names, session length, backup retention
+- `config.json`: `http_addr` (plain HTTP, default `127.0.0.1:3000`, behind ngrok), `https_addr` (empty = off),
+  `cors_origins` (default the GitHub Pages origin), UDP echo address, `enroll_token` (pushed to devices via SOTI), TLS names, session length, backup retention
 - `initial-admin.txt`: user `admin` with a random password (change it, then delete the file)
 - `tls/cert.pem`, `tls/key.pem`: self-signed certificate; its SHA-256 fingerprint is logged at startup (devices pin it)
 - `valida.db`: SQLite database (WAL); `backups/`: daily `VACUUM INTO` snapshots
 
-Ports: HTTPS `8443/tcp` (API + dashboard), UDP echo `8444/udp` (latency/loss tests).
+Ports: HTTP `127.0.0.1:3000` (for the tunnel), optional HTTPS (`https_addr`, e.g. `0.0.0.0:8443`), UDP echo `8444/udp`.
+
+Import the results of the old Node backend once: `valida-server --data data --import-legacy <db.json>`
+(stored as device `legacy-import`, signed with a server key kept in `data/legacy-import-key.hex`).
 
 Android build: `tools/build-server-android.ps1` gives `target/aarch64-linux-android/release/valida-server`.
 
@@ -51,17 +60,24 @@ Test without the apps: `node tools/simdev.mjs https://localhost:8443 <enroll_tok
 5. **Active-test targets.** UDP echo on 8444 (≤1400-byte datagrams echoed back unchanged).
    `GET /api/v1/tp/down?bytes=N`, `POST /api/v1/tp/up`, with header `x-device-id` of an enrolled device. `GET /api/v1/time`.
 
-## Web collector (backup client)
+## Web collector
 
-`https://<server>:8443/m/`: a browser-only client for devices without the native app (or as a fallback).
+`docs/index.html` (GitHub Pages): the browser client, today the main one.
 Admins get the setup link (it carries the enrollment code) under *Dispositivos → Coletor web*.
 It uses the same protocol, with a non-extractable WebCrypto P-256 key in IndexedDB and raw r‖s signatures
-(the server accepts DER and raw). It measures HTTPS reachability every 5 s (3 failures = `data_lost`),
+(the server accepts DER and raw). It measures reachability every 5 s against Cloudflare (Google as fallback; never through the tunnel,
+which has request/bandwidth limits) (3 failed rounds = `data_lost`), uploads in signed batches every 10 min,
 records a latency summary every minute, runs optional throughput tests, attaches GPS when allowed,
 queues offline and can reopen inside a dead zone (service worker). Browsers expose no radio data,
 so `radio` records and `service_lost` come only from the native apps.
-The service worker and WebCrypto need a certificate the browser trusts: push the server certificate
-as trusted to the devices via SOTI.
+
+**Continuous test** (*Teste contínuo · estabilidade*): a ping every 1 / 0.5 / 0.25 s to Cloudflare, each sent
+on schedule (not after the previous reply, so a stall is a run of losses), optionally under continuous download
+or upload load measured every second. One `active` record per minute (`test: "stability"`, raw `samples:
+[[offset_ms, rtt|null]]`, `mbps: [...]`) plus `stability_start` / `stability_summary`; the dashboard tab
+*Estabilidade* (`GET /api/stability`) replays every session with p50/p95/p99/max, jitter, loss,
+drops (≥3 consecutive losses) and the longest gap. Pings use `no-cors`, so any HTTP reply counts as
+received: a Cloudflare 429 throttle is not network loss. Cloudflare refuses `__down` ≥ 10 MB (429): use 8 MB chunks.
 
 ## Integrity
 

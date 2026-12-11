@@ -1,7 +1,13 @@
-# Starts backend + ngrok tunnel on the static domain set in backend\.env (NGROK_DOMAIN)
+# Starts the 5G Valida server (Rust) and the ngrok tunnel that GitHub Pages talks to.
+# Server config: server\data\config.json (created on first run; HTTP on 127.0.0.1:3000 for ngrok).
+# First admin password: server\data\initial-admin.txt (change it at first login, then delete the file).
 $root = $PSScriptRoot
-$dom = (Select-String "$root\backend\.env" -Pattern '^NGROK_DOMAIN=(.+)$').Matches.Groups[1].Value.Trim()
-if (-not $dom) { Write-Host "Set NGROK_DOMAIN in backend\.env"; exit 1 }
-Start-Process node -ArgumentList 'server.js' -WorkingDirectory "$root\backend" -WindowStyle Minimized
-Start-Sleep 2
-ngrok http 3000 --url $dom
+$dom = 'immune-early-albacore.ngrok-free.app'
+$exe = "$root\server\target\release\valida-server.exe"
+if (-not (Test-Path $exe)) { Push-Location "$root\server"; cargo build --release; Pop-Location }
+if (-not (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)) {
+  Start-Process $exe -ArgumentList '--data', "$root\server\data" -WorkingDirectory "$root\server" -WindowStyle Hidden `
+    -RedirectStandardOutput "$root\server\data\server.log" -RedirectStandardError "$root\server\data\server.err.log"
+  Start-Sleep 2
+}
+if (-not (Get-Process ngrok -ErrorAction SilentlyContinue)) { ngrok http 3000 --url $dom }

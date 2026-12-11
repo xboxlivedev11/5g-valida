@@ -198,68 +198,75 @@ async fn ingest(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> 
                 return Ok(Err(bad(401, "assinatura inválida")));
             }
 
-            let records = batch["records"].as_array().expect("checked above");
-            let now = now_ms();
-            let tx = c.transaction()?;
-            let (last_id, prev): (i64, Vec<u8>) = tx
-                .query_row("SELECT id, hash FROM ledger ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?
-                .unwrap_or((0, vec![0u8; 32]));
-            let id = last_id + 1;
-            let hash = chain_hash(&prev, id, &device_id, now, &body, &sig);
-            tx.execute(
-                "INSERT INTO ledger (id, device_id, received_ms, body, sig, prev_hash, hash) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![id, device_id, now, body, sig, prev, hash],
-            )?;
-
-            let (mut added, mut dup, mut rejected) = (0u32, 0u32, 0u32);
-            let (mut max_seq, mut max_ts) = (0i64, 0i64);
-            {
-                let mut ins = tx.prepare_cached(
-                    "INSERT OR IGNORE INTO records (device_id, seq, ledger_id, ts, kind, lat, lng, acc, rat, pci, arfcn, rsrp, rsrq, sinr, rtt, loss, dl, ul, event, data)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
-                )?;
-                for r in records {
-                    let (Some(seq), Some(ts), Some(kind)) = (
-                        r.get("seq").and_then(Value::as_i64).filter(|x| *x > 0),
-                        r.get("ts").and_then(Value::as_i64),
-                        r.get("kind").and_then(Value::as_str).filter(|k| !k.is_empty() && k.len() <= 20),
-                    ) else {
-                        rejected += 1;
-                        continue;
-                    };
-                    let k = columns(r);
-                    let n = ins.execute(params![
-                        device_id, seq, id, ts, kind, k.lat, k.lng, k.acc, k.rat, k.pci, k.arfcn, k.rsrp, k.rsrq, k.sinr,
-                        k.rtt, k.loss, k.dl, k.ul, k.event, r.to_string()
-                    ])?;
-                    if n == 1 {
-                        added += 1;
-                        max_seq = max_seq.max(seq);
-                        max_ts = max_ts.max(ts);
-                    } else {
-                        dup += 1;
-                    }
-                }
-            }
-            let info = batch.get("info");
-            tx.execute(
-                "UPDATE devices SET last_seen_ms = ?2,
-                    max_seq = MAX(max_seq, ?3), record_count = record_count + ?4,
-                    last_record_ms = MAX(COALESCE(last_record_ms, 0), ?5),
-                    app_version = COALESCE(?6, app_version), os = COALESCE(?7, os), model = COALESCE(?8, model), name = COALESCE(?9, name)
-                 WHERE id = ?1",
-                params![
-                    device_id, now, max_seq, added, max_ts,
-                    info.and_then(|i| s(i, "app_version", 40)),
-                    info.and_then(|i| s(i, "os", 80)),
-                    info.and_then(|i| s(i, "model", 80)),
-                    info.and_then(|i| s(i, "name", 80)),
-                ],
-            )?;
-            tx.commit()?;
-            Ok(Ok(json!({ "ok": true, "ledger_id": id, "added": added, "duplicates": dup, "rejected": rejected })))
+            Ok(Ok(store_batch(c, &device_id, body, sig, &batch)?))
         })
         .await?
         .map(Json)
+}
+
+/// Appends one (already verified) signed batch to the ledger and indexes its records. Shared by
+/// device uploads and the legacy importer.
+pub fn store_batch(c: &mut rusqlite::Connection, device_id: &str, body: Vec<u8>, sig: Vec<u8>, batch: &Value) -> rusqlite::Result<Value> {
+    let device_id = device_id.to_string();
+    let records = batch["records"].as_array().expect("checked above");
+    let now = now_ms();
+    let tx = c.transaction()?;
+    let (last_id, prev): (i64, Vec<u8>) = tx
+        .query_row("SELECT id, hash FROM ledger ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or((0, vec![0u8; 32]));
+    let id = last_id + 1;
+    let hash = chain_hash(&prev, id, &device_id, now, &body, &sig);
+    tx.execute(
+        "INSERT INTO ledger (id, device_id, received_ms, body, sig, prev_hash, hash) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![id, device_id, now, body, sig, prev, hash],
+    )?;
+
+    let (mut added, mut dup, mut rejected) = (0u32, 0u32, 0u32);
+    let (mut max_seq, mut max_ts) = (0i64, 0i64);
+    {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO records (device_id, seq, ledger_id, ts, kind, lat, lng, acc, rat, pci, arfcn, rsrp, rsrq, sinr, rtt, loss, dl, ul, event, data)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+        )?;
+        for r in records {
+            let (Some(seq), Some(ts), Some(kind)) = (
+                r.get("seq").and_then(Value::as_i64).filter(|x| *x > 0),
+                r.get("ts").and_then(Value::as_i64),
+                r.get("kind").and_then(Value::as_str).filter(|k| !k.is_empty() && k.len() <= 20),
+            ) else {
+                rejected += 1;
+                continue;
+            };
+            let k = columns(r);
+            let n = ins.execute(params![
+                device_id, seq, id, ts, kind, k.lat, k.lng, k.acc, k.rat, k.pci, k.arfcn, k.rsrp, k.rsrq, k.sinr,
+                k.rtt, k.loss, k.dl, k.ul, k.event, r.to_string()
+            ])?;
+            if n == 1 {
+                added += 1;
+                max_seq = max_seq.max(seq);
+                max_ts = max_ts.max(ts);
+            } else {
+                dup += 1;
+            }
+        }
+    }
+    let info = batch.get("info");
+    tx.execute(
+        "UPDATE devices SET last_seen_ms = ?2,
+            max_seq = MAX(max_seq, ?3), record_count = record_count + ?4,
+            last_record_ms = MAX(COALESCE(last_record_ms, 0), ?5),
+            app_version = COALESCE(?6, app_version), os = COALESCE(?7, os), model = COALESCE(?8, model), name = COALESCE(?9, name)
+         WHERE id = ?1",
+        params![
+            device_id, now, max_seq, added, max_ts,
+            info.and_then(|i| s(i, "app_version", 40)),
+            info.and_then(|i| s(i, "os", 80)),
+            info.and_then(|i| s(i, "model", 80)),
+            info.and_then(|i| s(i, "name", 80)),
+        ],
+    )?;
+    tx.commit()?;
+    Ok(json!({ "ok": true, "ledger_id": id, "added": added, "duplicates": dup, "rejected": rejected }))
 }
