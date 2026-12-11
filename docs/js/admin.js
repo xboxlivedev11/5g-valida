@@ -11,7 +11,7 @@ const fdur = ms => {
 };
 const ago = ms => ms == null ? 'nunca' : fdur(Date.now() - ms) + ' atrás';
 
-let me = null, devices = [], view = 'overview', map, gridLayer, outLayer;
+let me = null, devices = [], view = 'overview', map, gridLayer, dotLayer, outLayer;
 
 // Session token in sessionStorage, sent as a Bearer header (works cross-origin: GitHub Pages -> tunnel).
 const tok = () => sessionStorage.getItem('vt');
@@ -81,6 +81,58 @@ function show(v) {
 function refresh() { (VIEWS[view] || (() => {}))().catch(e => console.error(e)); }
 
 // ---------- views ----------
+// ---------- coverage map overlays ----------
+// Two overlays at once: 1st = square fill (blue ramp), 2nd = dot in the square (orange ramp).
+// Ramps are one hue light→dark = less→more (validated ordinal ramps). Bins are a visual scale only, not a verdict.
+const RAMP1 = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0e3d7e'];
+const RAMP2 = ['#f7a072', '#f47230', '#d2581c', '#a8410f', '#6e2a06'];
+const MAP_METRICS = {
+  rtt: { label: 'Latência mediana (ms)', bins: [20, 40, 80, 150] },
+  rtt_p95: { label: 'Latência p95 (ms)', bins: [20, 40, 80, 150] },
+  loss: { label: 'Perda de pacotes média (%)', bins: [0.1, 1, 3, 10] },
+  loss_max: { label: 'Perda de pacotes máxima (%)', bins: [0.1, 1, 3, 10] },
+  dl: { label: 'Download mediano (Mbps)', bins: [10, 30, 100, 300] },
+  dl_min: { label: 'Download mínimo (Mbps)', bins: [10, 30, 100, 300] },
+  ul: { label: 'Upload mediano (Mbps)', bins: [3, 6, 20, 50] },
+  ul_min: { label: 'Upload mínimo (Mbps)', bins: [3, 6, 20, 50] },
+  no_data: { label: 'Quedas de dados (nº)', bins: [1, 2, 5, 10] },
+  rsrp: { label: 'RSRP mediano (dBm)', bins: [-110, -100, -90, -80] },
+  rsrp_min: { label: 'RSRP mínimo (dBm)', bins: [-110, -100, -90, -80] },
+  sinr: { label: 'SINR mediano (dB)', bins: [0, 5, 13, 20] },
+  sinr_min: { label: 'SINR mínimo (dB)', bins: [0, 5, 13, 20] },
+  rsrq: { label: 'RSRQ mediano (dB)', bins: [-15, -12, -9, -6] },
+  no_service: { label: '% amostras de rádio sem serviço', bins: [1, 5, 20, 50] },
+  n_active: { label: 'Nº de medições de desempenho', bins: null },
+  count: { label: 'Nº de amostras de rádio', bins: null },
+};
+function metricVal(k, c) {
+  if (k === 'no_service') return c.count ? c.no_service / c.count * 100 : null;
+  if (k === 'no_data') return c.n_active || c.no_data ? c.no_data : null;
+  if (k === 'count' || k === 'n_active') return c[k] || null;
+  return c[k] ?? null;
+}
+function binsFor(k, cells) {
+  const m = MAP_METRICS[k];
+  if (m.bins) return m.bins;
+  const v = cells.map(c => metricVal(k, c)).filter(x => x != null).sort((a, b) => a - b); // counts: quintiles of what is on screen
+  if (!v.length) return [1, 2, 3, 4];
+  return [0.2, 0.4, 0.6, 0.8].map(p => v[Math.min(v.length - 1, Math.floor(v.length * p))]);
+}
+function binIndex(bins, v) { if (v == null || Number.isNaN(v)) return -1; let i = 0; while (i < bins.length && v >= bins[i]) i++; return i; }
+function legendHtml(k, bins, ramp, shape) {
+  const f = x => fnum(x, Math.abs(x) < 1 && x !== 0 ? 1 : 0);
+  const labels = ramp.map((_, i) => i === 0 ? `< ${f(bins[0])}` : i === ramp.length - 1 ? `≥ ${f(bins[i - 1])}` : `${f(bins[i - 1])}–${f(bins[i])}`);
+  return `<div class="lg"><b>${shape === 'sq' ? 'Camada 1 (quadrado)' : 'Camada 2 (ponto)'}: ${esc(MAP_METRICS[k].label)}</b>`
+    + ramp.map((c, i) => `<span class="it"><span class="sw ${shape}" style="background:${c}"></span>${labels[i]}</span>`).join('') + '</div>';
+}
+function cellPopup(c) {
+  const rats = Object.entries(c.rats || {}).map(([k, n]) => `${esc(k)}: ${n}`).join(', ');
+  return `<b>Medições de desempenho: ${c.n_active}</b><br>Latência mediana ${fnum(c.rtt)} ms · p95 ${fnum(c.rtt_p95)} ms<br>Perda média ${fnum(c.loss)}% · máx ${fnum(c.loss_max)}%`
+    + `<br>Download med ${fnum(c.dl)} / mín ${fnum(c.dl_min)} Mbps<br>Upload med ${fnum(c.ul)} / mín ${fnum(c.ul_min)} Mbps<br>Quedas de dados: ${c.no_data}`
+    + (c.count ? `<hr><b>Amostras de rádio: ${c.count}</b><br>RSRP med ${fnum(c.rsrp)} / mín ${fnum(c.rsrp_min)} dBm<br>SINR med ${fnum(c.sinr)} / mín ${fnum(c.sinr_min)} dB<br>RSRQ med ${fnum(c.rsrq)} dB<br>Sem serviço: ${c.no_service} (${fnum(c.no_service / c.count * 100)}%)<br>Tecnologia: ${rats || '–'}` : '');
+}
+const OUT_ICON = L.divIcon({ className: 'out-ic', html: '<span>!</span>', iconSize: [18, 18], iconAnchor: [9, 9] });
+
 const VIEWS = {
   async overview() {
     const [s, outs] = await Promise.all([api('GET', '/api/summary'), api('GET', '/api/outages?' + filt())]);
@@ -98,31 +150,48 @@ const VIEWS = {
   async map() {
     if (!map) {
       map = L.map('map', { center: [-23.9615, -46.292], zoom: 16, maxZoom: 21 });
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 21, attribution: 'Esri, Maxar' }).addTo(map);
-      gridLayer = L.layerGroup().addTo(map); outLayer = L.layerGroup().addTo(map);
-      ['m-metric', 'm-cell', 'm-outages'].forEach(id => $(id).addEventListener('change', refresh));
+      const base = {
+        street: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 21, attribution: 'Esri' }),
+        sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 21, attribution: 'Esri, Maxar' }),
+      };
+      const setBase = () => { Object.values(base).forEach(l => map.removeLayer(l)); base[$('m-base').value].addTo(map).bringToBack(); };
+      gridLayer = L.layerGroup().addTo(map); dotLayer = L.layerGroup().addTo(map); outLayer = L.layerGroup().addTo(map);
+      const opts = Object.entries(MAP_METRICS).map(([k, m]) => `<option value="${k}">${esc(m.label)}</option>`).join('');
+      $('m-l1').innerHTML = opts; $('m-l2').innerHTML = '<option value="">nenhuma</option>' + opts;
+      for (const [id, def] of [['m-l1', 'rtt'], ['m-l2', 'loss'], ['m-base', 'street'], ['m-cell', '10']]) {
+        $(id).value = localStorage.getItem('vm.' + id) ?? def;
+        $(id).addEventListener('change', () => { localStorage.setItem('vm.' + id, $(id).value); id === 'm-base' ? setBase() : refresh(); });
+      }
+      $('m-outages').addEventListener('change', refresh);
+      setBase();
     }
     setTimeout(() => map.invalidateSize(), 50);
     const [cov, outs] = await Promise.all([api('GET', '/api/coverage?' + filt({ cell: $('m-cell').value })), api('GET', '/api/outages?' + filt())]);
-    const metric = $('m-metric').value;
-    const val = c => metric === 'no_service' ? c.no_service / c.count * 100 : c[metric];
-    const maxCount = Math.max(1, ...cov.cells.map(c => c.count));
-    // purely visual scales (typical NR ranges), not a pass/fail threshold
-    const SCALE = { rsrp: [-130, -70], rsrp_min: [-130, -70], sinr: [-5, 25], sinr_min: [-5, 25], rsrq: [-20, -5], no_service: [100, 0], count: [0, maxCount] }[metric];
-    const color = v => { if (v == null) return '#888'; const t = Math.min(1, Math.max(0, (v - SCALE[0]) / (SCALE[1] - SCALE[0]))); return `hsl(${Math.round(t * 130)},85%,45%)`; };
-    $('m-legend').innerHTML = `${SCALE[0]}<span class="bar" style="background:linear-gradient(90deg,hsl(0,85%,45%),hsl(65,85%,45%),hsl(130,85%,45%))"></span>${fnum(SCALE[1], 0)}`;
-    gridLayer.clearLayers(); outLayer.clearLayers();
+    const k1 = $('m-l1').value, k2 = $('m-l2').value;
+    const b1 = binsFor(k1, cov.cells), b2 = k2 ? binsFor(k2, cov.cells) : null;
+    gridLayer.clearLayers(); dotLayer.clearLayers(); outLayer.clearLayers();
     const bounds = [];
     for (const c of cov.cells) {
       const b = [[c.s, c.w], [c.n, c.e]]; bounds.push(...b);
-      const rats = Object.entries(c.rats).map(([k, n]) => `${esc(k)}: ${n}`).join(', ');
-      L.rectangle(b, { weight: 0, fillColor: color(val(c)), fillOpacity: 0.65 }).addTo(gridLayer)
-        .bindPopup(`<b>${c.count} amostras</b><br>RSRP med ${fnum(c.rsrp)} / mín ${fnum(c.rsrp_min)} dBm<br>SINR med ${fnum(c.sinr)} / mín ${fnum(c.sinr_min)} dB<br>RSRQ med ${fnum(c.rsrq)} dB<br>Sem serviço: ${c.no_service} (${fnum(c.no_service / c.count * 100)}%)<br>Tecnologia: ${rats || '–'}`);
+      const v1 = metricVal(k1, c), i1 = binIndex(b1, v1);
+      const popup = cellPopup(c);
+      // first overlay: the square. No value for this metric there = gray outline only (location known, metric not measured)
+      L.rectangle(b, i1 < 0 ? { weight: 1, color: '#8a8a8a', dashArray: '3 3', fill: true, fillOpacity: 0 } : { weight: 0, fillColor: RAMP1[i1], fillOpacity: 0.8 })
+        .addTo(gridLayer).bindPopup(popup);
+      // second overlay: a dot in the middle of the square, with a white ring so it separates from the fill
+      if (k2) {
+        const i2 = binIndex(b2, metricVal(k2, c));
+        if (i2 >= 0) L.circle([(c.s + c.n) / 2, (c.w + c.e) / 2], { radius: cov.cell_m * 0.28, weight: 2, color: '#ffffff', fillColor: RAMP2[i2], fillOpacity: 1 })
+          .addTo(dotLayer).bindPopup(popup);
+      }
     }
     if ($('m-outages').checked) for (const o of outs.filter(o => o.lat != null)) {
-      L.circleMarker([o.lat, o.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#c62828', fillOpacity: 1 }).addTo(outLayer)
+      L.marker([o.lat, o.lng], { icon: OUT_ICON, zIndexOffset: 1000 }).addTo(outLayer)
         .bindPopup(`<b>Queda de ${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)}<br>Duração: ${fdur(o.duration_ms)}`);
     }
+    $('m-legend').innerHTML = legendHtml(k1, b1, RAMP1, 'sq') + (k2 ? legendHtml(k2, b2, RAMP2, 'dot') : '')
+      + `<div class="lg"><span class="sw sq none"></span>sem medição desta métrica</div>`
+      + ($('m-outages').checked ? `<div class="lg"><span class="sw out"></span>queda (rádio ou dados)</div>` : '');
     if (bounds.length && !VIEWS.map.fitted) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 19 }); VIEWS.map.fitted = true; }
   },
 
@@ -207,26 +276,27 @@ const VIEWS = {
 };
 
 function sessionSamples(s) {
-  const samples = [], mbps = [];
+  const samples = [], mbps = [], pauses = [];
   for (const c of s.chunks.slice().sort((a, b) => a.ts - b.ts)) {
     for (const [dt, rtt] of c.data.samples || []) samples.push({ t: c.ts + dt, rtt });
     (c.data.mbps || []).forEach((v, i) => mbps.push({ t: c.ts + (i + 1) * 1000, v }));
+    for (const [dt, dur] of c.data.pauses || []) pauses.push([c.ts + dt, c.ts + dt + dur]);
   }
   samples.sort((a, b) => a.t - b.t);
-  return { samples, mbps };
+  return { samples, mbps, pauses };
 }
 function sessionStats(s) { const { samples, mbps } = sessionSamples(s); return TSChart.stats(samples, s.interval, mbps.map(m => m.v)); }
 let stCharts = [];
 function showSession(s) {
   stCharts.forEach(c => c.destroy()); stCharts = [];
-  const { samples, mbps } = sessionSamples(s);
+  const { samples, mbps, pauses } = sessionSamples(s);
   $('st-detail').hidden = false;
   $('st-title').textContent = `${devName(s.device_id)} · ${fdt(s.start)} · intervalo ${s.interval} ms`;
-  const lat = TSChart.create($('st-lat'), { unit: 'ms', label: 'Latência até a Cloudflare', height: 220 });
-  lat.set(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt })), samples.filter(x => x.rtt == null).map(x => x.t));
+  const lat = TSChart.create($('st-lat'), { unit: 'ms', label: 'Latência até a Cloudflare', height: 220, gapMs: s.interval * 4 });
+  lat.set(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt })), samples.filter(x => x.rtt == null).map(x => x.t), pauses);
   stCharts.push(lat);
   $('st-tp').hidden = !mbps.length;
-  if (mbps.length) { const tp = TSChart.create($('st-tp'), { unit: 'Mbps', losses: false, label: s.load === 'up' ? 'Vazão de upload por segundo' : 'Vazão de download por segundo', height: 180 }); tp.set(mbps, []); stCharts.push(tp); }
+  if (mbps.length) { const tp = TSChart.create($('st-tp'), { unit: 'Mbps', losses: false, label: s.load === 'up' ? 'Vazão de upload por segundo' : 'Vazão de download por segundo', height: 180, gapMs: 4000 }); tp.set(mbps, [], pauses); stCharts.push(tp); }
   $('st-detail').scrollIntoView({ behavior: 'smooth' });
 }
 
@@ -244,7 +314,9 @@ function outTable(outs) {
 $('web-show').addEventListener('click', async () => {
   const { token } = await api('GET', '/api/enroll-token');
   $('web-link').value = new URL('index.html', location.href).href + '#token=' + encodeURIComponent(token);
+  $('auto-link').value = $('web-link').value + '&auto=1&name=NOME';
 });
+$('auto-copy').addEventListener('click', () => { if ($('auto-link').value) { $('auto-link').select(); navigator.clipboard?.writeText($('auto-link').value); } });
 $('web-copy').addEventListener('click', () => { if ($('web-link').value) { $('web-link').select(); navigator.clipboard?.writeText($('web-link').value); } });
 
 // ---------- forms ----------

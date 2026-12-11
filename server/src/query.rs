@@ -262,8 +262,8 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
     let v = st
         .db
         .call(move |c| {
-            let (w, p) = f.sql("lat IS NOT NULL AND lng IS NOT NULL AND kind IN ('radio', 'service')");
-            let mut q = c.prepare(&format!("SELECT lat, lng, rat, rsrp, rsrq, sinr, kind, event FROM records WHERE {w}"))?;
+            let (w, p) = f.sql("lat IS NOT NULL AND lng IS NOT NULL AND kind IN ('radio', 'service', 'active')");
+            let mut q = c.prepare(&format!("SELECT lat, lng, rat, rsrp, rsrq, sinr, kind, event, rtt, loss, dl, ul FROM records WHERE {w}"))?;
             #[derive(Default)]
             struct B {
                 n: u32,
@@ -272,6 +272,12 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                 rsrq: Vec<f64>,
                 sinr: Vec<f64>,
                 rats: HashMap<String, u32>,
+                n_active: u32,
+                no_data: u32,
+                rtt: Vec<f64>,
+                loss: Vec<f64>,
+                dl: Vec<f64>,
+                ul: Vec<f64>,
             }
             let mut grid: HashMap<(i64, i64), B> = HashMap::new();
             let dlat = cell_m / 111_320.0;
@@ -280,9 +286,19 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                 let (lat, lng): (f64, f64) = (r.get(0)?, r.get(1)?);
                 let dlng = dlat / lat.to_radians().cos().max(0.01);
                 let b = grid.entry(((lat / dlat).floor() as i64, (lng / dlng).floor() as i64)).or_default();
+                let kind: String = r.get(6)?;
+                let event: Option<String> = r.get(7)?;
+                if event.as_deref() == Some("data_lost") { b.no_data += 1; }
+                if kind == "active" {
+                    b.n_active += 1;
+                    if let Some(x) = r.get::<_, Option<f64>>(8)? { b.rtt.push(x); }
+                    if let Some(x) = r.get::<_, Option<f64>>(9)? { b.loss.push(x); }
+                    if let Some(x) = r.get::<_, Option<f64>>(10)? { b.dl.push(x); }
+                    if let Some(x) = r.get::<_, Option<f64>>(11)? { b.ul.push(x); }
+                    continue;
+                }
                 b.n += 1;
                 let rat: Option<String> = r.get(2)?;
-                let event: Option<String> = r.get(7)?;
                 if rat.as_deref() == Some("NONE") || event.as_deref() == Some("service_lost") {
                     b.no_service += 1;
                 }
@@ -297,6 +313,13 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                 Some(v[v.len() / 2])
             }
             let min = |v: &[f64]| v.iter().copied().reduce(f64::min);
+            let max = |v: &[f64]| v.iter().copied().reduce(f64::max);
+            let mean = |v: &[f64]| if v.is_empty() { None } else { Some(v.iter().sum::<f64>() / v.len() as f64) };
+            fn pct(v: &mut [f64], p: f64) -> Option<f64> {
+                if v.is_empty() { return None; }
+                v.sort_by(|a, b| a.total_cmp(b));
+                Some(v[((v.len() as f64 * p) as usize).min(v.len() - 1)])
+            }
             let cells: Vec<Value> = grid
                 .into_iter()
                 .map(|((i, j), mut b)| {
@@ -308,6 +331,10 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                         "rsrp": med(&mut b.rsrp), "rsrp_min": min(&b.rsrp),
                         "rsrq": med(&mut b.rsrq), "sinr": med(&mut b.sinr), "sinr_min": min(&b.sinr),
                         "rats": b.rats,
+                        "n_active": b.n_active, "no_data": b.no_data,
+                        "rtt": med(&mut b.rtt), "rtt_p95": pct(&mut b.rtt, 0.95),
+                        "loss": mean(&b.loss), "loss_max": max(&b.loss),
+                        "dl": med(&mut b.dl), "dl_min": min(&b.dl), "ul": med(&mut b.ul), "ul_min": min(&b.ul),
                     })
                 })
                 .collect();

@@ -6,16 +6,31 @@
 // - 3 consecutive failed rounds = 'data_lost' (stamped at the first failure); first success = 'data_restored'.
 // - Every minute: 'active' record with p50/p95/loss of that minute + location + network type + note.
 // - Full test (manual or every N min): 13 pings + 5 s download + 5 s upload against Cloudflare (default) or our server.
-// - Records are queued locally and uploaded in signed batches every 10 min (and on demand / after an outage).
+// - Records are queued locally and uploaded in signed, gzip-compressed batches every 30 min (and on demand / after an outage).
+// - Unattended mode (opened silently by the MDM): everything is driven by the URL, no click needed:
+//     index.html#token=<enroll code>&name=<device name>&auto=1[&int=1000][&up=30]
+//   auto-enroll, start, continuous test "until stopped", self-update, resume after reload. See server/README.md.
+// - Timers run in a worker (js/ticker.js) so a hidden tab keeps measuring; when the OS freezes the page anyway,
+//   the gap is recorded as 'app_paused' (no measurement possible), never as a network loss.
 const $ = id => document.getElementById(id);
 const f1 = n => n == null ? '–' : n.toFixed(1);
 const now = () => Date.now();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const LS = { cfg: 'vc.cfg', seq: 'vc.seq', q: 'vc.queue', every: 'vc.every', target: 'vc.target', note: 'vc.note' };
+const LS = { cfg: 'vc.cfg', seq: 'vc.seq', q: 'vc.queue', every: 'vc.every', target: 'vc.target', note: 'vc.note', auto: 'vc.auto', stab: 'vc.stab' };
 const MAXQ = 12000;                 // ~8 days of minute records while the server is unreachable
-const UPLOAD_MS = 10 * 60_000;
+const APP_VERSION = 'web-3';
 const CF = 'https://speed.cloudflare.com';
 const rnd = () => Math.random();
+
+// ---------- scheduler (worker timers, survive background throttling) ----------
+let ticker = null; const tickFns = {}; let tickId = 0;
+try { ticker = new Worker('js/ticker.js'); ticker.onmessage = e => tickFns[e.data]?.(); } catch (e) { ticker = null; }
+function every(ms, fn) {
+  const id = ++tickId;
+  if (ticker) { tickFns[id] = fn; ticker.postMessage({ id, ms }); } else tickFns[id] = setInterval(fn, ms);
+  return id;
+}
+function cancel(id) { if (ticker) { delete tickFns[id]; ticker.postMessage({ clear: id }); } else clearInterval(tickFns[id]); }
 
 // ---------- key storage ----------
 function idb() {
@@ -57,9 +72,15 @@ async function upload() {
     for (let i = 0; i < 50; i++) {
       const q = readQ(); if (!q.length) break;
       const batch = q.slice(0, 1000);
-      const body = JSON.stringify({ device_id: cfg.id, created_ms: now(), info: { app_version: 'web-2', os: navigator.userAgent.slice(0, 80), name: cfg.name }, records: batch });
-      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(body));
-      await api('POST', '/api/v1/ingest', body, { 'content-type': 'application/json', 'x-device-id': cfg.id, 'x-signature': b64(sig) });
+      const body = new TextEncoder().encode(JSON.stringify({ device_id: cfg.id, created_ms: now(), info: { app_version: APP_VERSION, os: navigator.userAgent.slice(0, 80), name: cfg.name }, records: batch }));
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, body); // signature covers the uncompressed JSON
+      const hdr = { 'content-type': 'application/json', 'x-device-id': cfg.id, 'x-signature': b64(sig) };
+      let wire = body;
+      if (typeof CompressionStream === 'function') { // ~10x less traffic through the tunnel
+        wire = await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+        hdr['content-encoding'] = 'gzip';
+      }
+      await api('POST', '/api/v1/ingest', wire, hdr, 60000);
       const rest = readQ(); rest.splice(0, batch.length); writeQ(rest);
       $('i-sent').textContent = new Date().toLocaleTimeString('pt-BR');
     }
@@ -70,22 +91,39 @@ async function upload() {
 }
 
 // ---------- setup ----------
-const hashToken = new URLSearchParams(location.hash.slice(1)).get('token');
-if (hashToken) history.replaceState(null, '', location.pathname);
+const HP = new URLSearchParams(location.hash.slice(1));
+const hashToken = HP.get('token');
+if (location.hash) history.replaceState(null, '', location.pathname); // the enrollment code never stays in the address bar
+// unattended settings come from the URL once and are remembered (a reload or reboot opens the bare page)
+if (HP.get('auto') === '1') localStorage.setItem(LS.auto, JSON.stringify({ int: +HP.get('int') || 1000, up: +HP.get('up') || 30 }));
+if (HP.get('auto') === '0') localStorage.removeItem(LS.auto);
+const AUTO = JSON.parse(localStorage.getItem(LS.auto) || 'null');
+const UPLOAD_MS = Math.max(5, AUTO?.up || 30) * 60_000;
 
+async function enroll(token, name) {
+  keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const id = 'web-' + crypto.randomUUID();
+  const pub = b64(await crypto.subtle.exportKey('spki', keys.publicKey));
+  name = name || 'Web ' + id.slice(4, 10);
+  await api('POST', '/api/v1/enroll', JSON.stringify({ device_id: id, pubkey: pub, token, name, platform: 'web', model: navigator.platform || '', os: navigator.userAgent.slice(0, 80), app_version: APP_VERSION }), { 'content-type': 'application/json' });
+  await idbPut('keys', keys);
+  cfg = { id, name }; localStorage.setItem(LS.cfg, JSON.stringify(cfg)); localStorage.setItem(LS.seq, '0');
+}
 $('setup-form').addEventListener('submit', async e => {
   e.preventDefault(); $('s-err').textContent = '';
-  try {
-    keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-    const id = 'web-' + crypto.randomUUID();
-    const pub = b64(await crypto.subtle.exportKey('spki', keys.publicKey));
-    const name = $('s-name').value.trim();
-    await api('POST', '/api/v1/enroll', JSON.stringify({ device_id: id, pubkey: pub, token: $('s-token').value.trim(), name, platform: 'web', model: navigator.platform || '', os: navigator.userAgent.slice(0, 80), app_version: 'web-2' }), { 'content-type': 'application/json' });
-    await idbPut('keys', keys);
-    cfg = { id, name }; localStorage.setItem(LS.cfg, JSON.stringify(cfg)); localStorage.setItem(LS.seq, '0');
-    start();
-  } catch (err) { $('s-err').textContent = 'Falha no cadastro: ' + err.message; }
+  try { await enroll($('s-token').value.trim(), $('s-name').value.trim()); start(); }
+  catch (err) { $('s-err').textContent = 'Falha no cadastro: ' + err.message; }
 });
+async function autoEnroll() { // unattended: retry until the server answers (it may be unreachable right now)
+  for (let i = 0; ; i++) {
+    try { await enroll(hashToken, HP.get('name') || ''); return start(); }
+    catch (err) {
+      $('s-err').textContent = 'Cadastro automático falhou (' + err.message + '); nova tentativa em 1 min.';
+      if (err.status === 401 || err.status === 403) return; // wrong code: waiting will not fix it
+      await sleep(60_000);
+    }
+  }
+}
 
 // ---------- measurement ----------
 let window_ = [], fails = 0, lost = null, lastOk = null, loc = null, wake = null, lastSpeed = 0, warnFixed = '', testing = false;
@@ -106,7 +144,7 @@ async function probe() {
   if (via) {
     window_.push({ rtt, via }); fails = 0; lastOk = now();
     if (lost) {
-      addRecord({ kind: 'service', event: 'data_restored', loc: freshLoc(), net: netInfo(), down_ms: now() - lost.at });
+      addRecord({ kind: 'service', event: 'data_restored', loc: freshLoc(), net: netInfo(), down_ms: now() - lost.at, paused_ms: pausedSince(lost.at) || undefined });
       log(`conexão restabelecida após ${Math.round((now() - lost.at) / 1000)} s`); lost = null;
       setTimeout(upload, 5000 + rnd() * 55_000); // spread the uploads of many devices recovering together
     }
@@ -214,7 +252,7 @@ function showState(up, rtt) {
   $('i-net').textContent = n ? [n.type, n.eff].filter(Boolean).join(' · ') || 'desconhecida' : 'não informada pelo navegador';
   const w = warnFixed ? [warnFixed] : [];
   if (n?.type === 'wifi') w.push('⚠ Aparelho no Wi-Fi: as medições não representam o 5G.');
-  if (!wake && 'wakeLock' in navigator) w.push('⚠ A tela pode desligar e pausar as medições: toque na tela.');
+  if (!wake && 'wakeLock' in navigator) w.push('⚠ A tela pode desligar e pausar as medições' + (AUTO ? ' (configure a tela sempre ligada no MDM).' : ': toque na tela.'));
   if (!loc) w.push('⚠ Sem localização: permita o acesso à localização para mapear as quedas.');
   $('warn').hidden = !w.length; $('warn').textContent = w.join('\n');
 }
@@ -232,7 +270,39 @@ $('speed').addEventListener('click', fullTest);
 $('send-now').addEventListener('click', upload);
 
 async function battery() { try { const b = await navigator.getBattery(); return { level: Math.round(b.level * 100), charging: b.charging }; } catch (e) { return null; } }
-function showSetup() { $('run').hidden = true; $('setup').hidden = false; if (hashToken) $('s-token').value = hashToken; }
+function showSetup() {
+  $('run').hidden = true; $('setup').hidden = false;
+  if (hashToken) $('s-token').value = hashToken;
+  if (HP.get('name')) $('s-name').value = HP.get('name');
+  if (AUTO && hashToken) autoEnroll();
+}
+
+// ---- pauses: the OS froze the page (screen off, tab discarded...). No measurement was possible in that time.
+const pauses = []; // [from, to] of this page's life
+function pausedSince(t) { return pauses.reduce((a, [f, e]) => a + Math.max(0, e - Math.max(f, t)), 0); }
+const pauseHooks = [];
+function notePause(from, to) {
+  pauses.push([from, to]); if (pauses.length > 500) pauses.shift();
+  addRecord({ ts: from, kind: 'heartbeat', event: 'app_paused', paused_ms: to - from, vis: document.visibilityState });
+  log(`app pausado pelo sistema por ${Math.round((to - from) / 1000)} s (sem medição nesse intervalo)`);
+  fails = 0; window_ = []; // the probes that were in flight across the freeze say nothing about the network
+  pauseHooks.forEach(h => h(from, to));
+}
+
+// ---- self-update: GitHub Pages deploys arrive without anyone touching the device
+const WATCH = ['index.html', 'config.js', 'js/collector.js', 'js/stability.js', 'js/tschart.js', 'js/ticker.js'];
+async function filesHash() {
+  const parts = await Promise.all(WATCH.map(u => fetch(u, { cache: 'no-store' }).then(r => r.ok ? r.text() : '')));
+  return b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('\0'))));
+}
+let bootHash = null;
+async function checkUpdate() {
+  try {
+    const h = await filesHash();
+    if (!bootHash) { bootHash = h; return; }
+    if (h !== bootHash && !testing) { addRecord({ kind: 'heartbeat', event: 'self_update' }); log('nova versão: recarregando'); await upload(); location.reload(); }
+  } catch (e) {}
+}
 
 async function start() {
   keys = keys || await idbGet('keys').catch(() => null);
@@ -243,18 +313,24 @@ async function start() {
     p => { loc = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, at: now() }; $('i-loc').textContent = `±${Math.round(p.coords.accuracy)} m`; },
     e => { $('i-loc').textContent = 'indisponível (' + e.message + ')'; }, { enableHighAccuracy: true, maximumAge: 10_000 });
   keepAwake();
-  addRecord({ kind: 'heartbeat', event: 'start', net: netInfo() });
-  log('coletor iniciado');
-  probe(); setInterval(probe, 5000);
-  let lastMin = Math.floor(now() / 60000);
+  $('auto').hidden = !AUTO;
+  addRecord({ kind: 'heartbeat', event: 'start', net: netInfo(), auto: !!AUTO, vis: document.visibilityState });
+  log('coletor iniciado' + (AUTO ? ' (modo automático)' : ''));
+  probe(); every(5000, probe);
+  let lastMin = Math.floor(now() / 60000), lastTick = now();
   lastSpeed = now(); // first automatic full test after one interval
-  setInterval(async () => {
-    const m = Math.floor(now() / 60000);
+  every(1000, async () => {
+    const t = now();
+    if (t - lastTick > 15_000) notePause(lastTick, t); // no tick for 15 s: the page was frozen, not measuring
+    lastTick = t;
+    const m = Math.floor(t / 60000);
     if (m !== lastMin) { lastMin = m; minuteRecord(); if (m % 5 === 0) addRecord({ kind: 'heartbeat', battery: await battery(), net: netInfo() }); }
-    const every = +$('every').value;
-    if (every && now() - lastSpeed > every * 60_000 && !lost) fullTest();
-  }, 1000);
-  setTimeout(upload, 3000); setInterval(upload, UPLOAD_MS);
+    const ev = +$('every').value;
+    if (ev && now() - lastSpeed > ev * 60_000 && !lost) fullTest();
+  });
+  setTimeout(upload, 3000); every(UPLOAD_MS, upload);
+  checkUpdate(); every(30 * 60_000, checkUpdate);
+  stabResume(); // continuous test: resume "until stopped" sessions, or start one in unattended mode
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

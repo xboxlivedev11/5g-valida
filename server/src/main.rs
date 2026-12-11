@@ -155,6 +155,7 @@ async fn main() {
                 HeaderName::from_static("authorization"),
                 HeaderName::from_static("x-device-id"),
                 HeaderName::from_static("x-signature"),
+                HeaderName::from_static("content-encoding"),
                 HeaderName::from_static("ngrok-skip-browser-warning"),
             ])
             .expose_headers([HeaderName::from_static("content-disposition")])
@@ -166,7 +167,9 @@ async fn main() {
         .merge(auth::routes())
         .merge(query::routes())
         .merge(web::routes())
+        // limit applies to the decompressed body, so a gzip bomb stops at 8 MiB
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(tower_http::decompression::RequestDecompressionLayer::new())
         .layer(cors)
         .with_state(state);
 

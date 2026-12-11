@@ -55,6 +55,7 @@ fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
         "js/collector.js" => asset!("js/collector.js", JS),
         "js/stability.js" => asset!("js/stability.js", JS),
         "js/tschart.js" => asset!("js/tschart.js", JS),
+        "js/ticker.js" => asset!("js/ticker.js", JS),
         "js/admin.js" => asset!("js/admin.js", JS),
         "css/collector.css" => asset!("css/collector.css", CSS),
         "css/admin.css" => asset!("css/admin.css", CSS),

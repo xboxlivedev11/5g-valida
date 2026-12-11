@@ -79,6 +79,21 @@ or upload load measured every second. One `active` record per minute (`test: "st
 drops (≥3 consecutive losses) and the longest gap. Pings use `no-cors`, so any HTTP reply counts as
 received: a Cloudflare 429 throttle is not network loss. Cloudflare refuses `__down` ≥ 10 MB (429): use 8 MB chunks.
 
+## Unattended collector (opened silently by the MDM)
+
+Link (dashboard *Dispositivos → Coletor web automático*): `index.html#token=<code>&name=<device>&auto=1[&int=1000][&up=30]`.
+The page enrolls itself (retrying every minute while the server is unreachable), removes the code from the
+address bar, runs the continuous test "until stopped" (1 s, no load), uploads gzip batches every `up` minutes,
+checks every 30 min whether the pages changed on GitHub Pages and reloads itself, and resumes after a
+reload/reboot (settings remembered; `#auto=0` turns it off). Timers run in a worker (`js/ticker.js`) because
+hidden-tab timers are throttled. When the OS freezes the page anyway (no tick for 15 s) the gap is recorded as
+`heartbeat/app_paused` and as `pauses` in the stability chunk: shown gray, never counted as loss.
+
+Device policies to push (SOTI / GPO), so nothing needs a tap:
+- Chrome/Edge `IntensiveWakeUpThrottlingEnabled = false`; screen always on in kiosk/lockdown.
+- Geolocation pre-allowed for the Pages origin (`GeolocationAllowedForUrls` / `DefaultGeolocationSetting`).
+- Start page = the unattended link; the browser restarted if it closes.
+
 ## Integrity
 
 Every accepted upload is appended to `ledger` byte-for-byte with its signature, hash-chained

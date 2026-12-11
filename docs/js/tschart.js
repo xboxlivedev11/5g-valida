@@ -2,29 +2,28 @@
 // Minimal time-series chart (canvas) for stability views. One series per chart (never two y-axes).
 // Loss/gap events are drawn as status-critical ticks on the baseline, labelled in the chart's own key.
 // Hover: crosshair + tooltip (time, value, or "perdido").
-// Colors: reference palette (series slot 1 blue, status critical red), light/dark steps.
+// Colors: reference palette, light only (series slot 1 blue, status critical red). Square corners.
+// Pauses (page frozen/hidden by the OS: no measurement possible) are shaded gray and break the line:
+// a pause is never drawn as network loss.
 window.TSChart = (() => {
-  const THEME = {
-    light: { surface: '#ffffff', text: '#191919', text2: '#666666', grid: '#ececec', series: '#257de0', crit: '#dc3c3d' },
-    dark: { surface: '#191919', text: '#efefef', text2: '#9c9c9c', grid: '#2c2c2c', series: '#338ced', crit: '#dc3c3d' },
-  };
+  const th = { surface: '#ffffff', text: '#191919', text2: '#666666', grid: '#ececec', series: '#257de0', crit: '#dc3c3d', pause: '#e4e4e4' };
   const fmtT = t => new Date(t).toLocaleTimeString('pt-BR');
 
   function niceMax(v) { if (!(v > 0)) return 1; const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= v); }
 
-  /** el: container div. opts: { unit, label, dark, height } → { set(points, losses), destroy } */
+  /** el: container div. opts: { unit, label, height, losses:false, gapMs } → { set(points, losses, pauses), destroy } */
   function create(el, opts) {
-    const th = THEME[opts.dark ? 'dark' : 'light'];
     el.style.position = 'relative';
     const cv = document.createElement('canvas'); cv.style.width = '100%'; cv.style.height = (opts.height || 180) + 'px'; cv.style.display = 'block';
     cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', opts.label);
     const tip = document.createElement('div');
-    tip.style.cssText = `position:absolute;pointer-events:none;display:none;padding:4px 8px;border-radius:6px;font:12px system-ui,sans-serif;white-space:nowrap;background:${th.surface};color:${th.text};border:1px solid ${th.grid};box-shadow:0 2px 8px rgba(0,0,0,.25)`;
+    tip.style.cssText = `position:absolute;pointer-events:none;display:none;padding:4px 8px;font:12px system-ui,sans-serif;white-space:nowrap;background:${th.surface};color:${th.text};border:1px solid ${th.grid};box-shadow:0 2px 8px rgba(0,0,0,.25)`;
     const key = document.createElement('div');
     key.style.cssText = `font:12px system-ui,sans-serif;color:${th.text2};margin-top:4px`;
     key.innerHTML = opts.losses === false ? opts.label : `${opts.label} · <span style="display:inline-block;width:3px;height:10px;background:${th.crit};vertical-align:middle;margin:0 3px 0 6px"></span>perda / sem resposta`;
+    key.innerHTML += ` · <span style="display:inline-block;width:14px;height:10px;background:${th.pause};vertical-align:middle;margin:0 3px 0 6px"></span>app pausado (sem medição)`;
     el.append(cv, tip, key);
-    let pts = [], losses = [], geo = null;
+    let pts = [], losses = [], pauses = [], geo = null;
 
     function draw() {
       const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
@@ -39,6 +38,9 @@ window.TSChart = (() => {
       const vals = pts.map(p => p.v);
       const vmax = niceMax(Math.max(...vals, 0) * 1.1);
       const x = t => L + (t - t0) / (t1 - t0) * pw, y = v => T + ph - v / vmax * ph;
+      // pauses first (underneath everything)
+      g.fillStyle = th.pause;
+      for (const [a, b] of pauses) { const xa = Math.max(L, x(a)), xb = Math.min(L + pw, x(b)); if (xb > xa) g.fillRect(xa, T, Math.max(1, xb - xa), ph); }
       // recessive grid + y labels
       g.strokeStyle = th.grid; g.lineWidth = 1; g.fillStyle = th.text2; g.font = '11px system-ui'; g.textAlign = 'right'; g.textBaseline = 'middle';
       for (let i = 0; i <= 4; i++) { const v = vmax * i / 4, yy = Math.round(y(v)) + .5; g.beginPath(); g.moveTo(L, yy); g.lineTo(L + pw, yy); g.stroke(); g.fillText(v >= 100 ? v.toFixed(0) : +v.toFixed(1), L - 6, yy); }
@@ -51,6 +53,7 @@ window.TSChart = (() => {
       const lossSet = losses.slice().sort((a, b) => a - b); let li = 0, pen = false, prevT = -Infinity;
       for (const p of pts) {
         while (li < lossSet.length && lossSet[li] < p.t) { if (lossSet[li] > prevT) pen = false; li++; }
+        if (opts.gapMs && p.t - prevT > opts.gapMs) pen = false; // no data in between: do not interpolate
         const X = x(p.t), Y = y(p.v);
         pen ? g.lineTo(X, Y) : g.moveTo(X, Y); pen = true; prevT = p.t;
       }
@@ -82,7 +85,7 @@ window.TSChart = (() => {
     const ro = new ResizeObserver(draw); ro.observe(cv);
 
     return {
-      set(points, lossTimes) { pts = points; losses = lossTimes || []; draw(); },
+      set(points, lossTimes, pauseRanges) { pts = points; losses = lossTimes || []; pauses = pauseRanges || []; draw(); },
       destroy() { ro.disconnect(); el.innerHTML = ''; },
     };
   }

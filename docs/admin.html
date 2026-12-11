@@ -56,18 +56,15 @@
 
     <section id="v-map" hidden>
       <div class="row">
-        <label>Métrica <select id="m-metric">
-          <option value="rsrp">RSRP mediano (dBm)</option><option value="rsrp_min">RSRP mínimo (dBm)</option>
-          <option value="sinr">SINR mediano (dB)</option><option value="sinr_min">SINR mínimo (dB)</option>
-          <option value="rsrq">RSRQ mediano (dB)</option><option value="no_service">% amostras sem serviço</option>
-          <option value="count">Nº de amostras</option>
-        </select></label>
-        <label>Quadrícula <select id="m-cell"><option>5</option><option selected>10</option><option>20</option><option>50</option></select> m</label>
+        <label>Camada 1 (quadrado) <select id="m-l1"></select></label>
+        <label>Camada 2 (ponto) <select id="m-l2"></select></label>
+        <label>Quadrícula <select id="m-cell"><option>5</option><option>10</option><option>20</option><option>50</option></select> m</label>
+        <label>Fundo <select id="m-base"><option value="street">Mapa</option><option value="sat">Satélite</option></select></label>
         <label><input type="checkbox" id="m-outages" checked> Mostrar quedas</label>
-        <span class="legend" id="m-legend"></span>
       </div>
+      <div class="legendbox" id="m-legend"></div>
       <div id="map"></div>
-      <p class="note">Cada quadrado agrega as medições passivas de rádio feitas naquele ponto. As cores são apenas uma escala visual; a interpretação é da equipe.</p>
+      <p class="note">Cada quadrado agrega todas as medições feitas naquele ponto (desempenho: latência, perda, download, upload; rádio: dos aplicativos nativos). Duas camadas ao mesmo tempo: a cor do quadrado mostra a camada 1 e o ponto no centro mostra a camada 2. Clique num quadrado para ver todos os valores. As cores são apenas uma escala visual; a interpretação é da equipe.</p>
     </section>
 
     <section id="v-outages" hidden>
@@ -88,9 +85,12 @@
     <section id="v-devices" hidden>
       <div class="tw" id="dev-table"></div>
       <div class="adm">
-        <h2>Coletor web (reserva)</h2>
+        <h2>Coletor web</h2>
         <p class="note">Para aparelhos sem o app nativo: abra este link no navegador do aparelho (5G ligado, Wi-Fi desligado), dê um nome e toque em "Cadastrar". Ele mede conectividade, latência e velocidade, mas não lê dados de rádio. O link contém o código de cadastro: compartilhe só com quem vai cadastrar aparelhos.</p>
         <div class="row"><input id="web-link" readonly style="flex:1;min-width:320px"><button class="btn" id="web-show">Mostrar link</button><button class="btn" id="web-copy">Copiar</button></div>
+        <h2>Coletor web automático (MDM / SOTI)</h2>
+        <p class="note">Link para abrir sem ninguém tocar no aparelho: cadastra sozinho, mede sem parar (teste contínuo de 1 s), envia a cada 30 min, se atualiza sozinho e volta a medir depois de reiniciar. Troque <b>NOME</b> pelo nome do aparelho (no SOTI, use a variável do nome do dispositivo). Para desligar o modo automático num aparelho, abra o link com <b>#auto=0</b>.</p>
+        <div class="row"><input id="auto-link" readonly style="flex:1;min-width:320px"><button class="btn" id="auto-copy">Copiar</button></div>
       </div>
     </section>
 
