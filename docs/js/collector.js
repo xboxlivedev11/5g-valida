@@ -16,10 +16,21 @@ const $ = id => document.getElementById(id);
 const f1 = n => n == null ? '–' : n.toFixed(1);
 const now = () => Date.now();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const LS = { cfg: 'vc.cfg', seq: 'vc.seq', q: 'vc.queue', every: 'vc.every', target: 'vc.target', note: 'vc.note', auto: 'vc.auto', stab: 'vc.stab' };
+const LS = { alive: 'vc.alive', lastFull: 'vc.lastFull', cfg: 'vc.cfg', seq: 'vc.seq', q: 'vc.queue', every: 'vc.every', target: 'vc.target', note: 'vc.note', auto: 'vc.auto', stab: 'vc.stab' };
 const MAXQ = 12000;                 // ~8 days of minute records while the server is unreachable
 const APP_VERSION = 'web-3';
 const CF = 'https://speed.cloudflare.com';
+// Which Cloudflare server answers (anycast: normally the nearest one). Only the airport-style code is kept.
+const COLOS = { GRU: 'São Paulo', GIG: 'Rio de Janeiro', VCP: 'Campinas', CWB: 'Curitiba', POA: 'Porto Alegre', BSB: 'Brasília', FOR: 'Fortaleza', SSA: 'Salvador', REC: 'Recife', BEL: 'Belém', MAO: 'Manaus', FLN: 'Florianópolis', CNF: 'Belo Horizonte', SJP: 'São José do Rio Preto', SOD: 'Sorocaba', EZE: 'Buenos Aires', SCL: 'Santiago', MIA: 'Miami' };
+let colo = null;
+async function refreshColo() {
+  try {
+    const t = await (await fetch(`${CF}/cdn-cgi/trace?_=${Math.random()}`, { cache: 'no-store' })).text();
+    const c = (t.match(/^colo=([A-Z]{3})$/m) || [])[1] || null; // the trace also lists the IP: deliberately not kept
+    if (c && c !== colo) { if (colo) log(`servidor Cloudflare mudou: ${colo} → ${c}`); colo = c; }
+  } catch (e) {}
+  $('i-target').textContent = 'Cloudflare (speed.cloudflare.com)' + (colo ? ` · servidor ${colo}${COLOS[colo] ? ' – ' + COLOS[colo] : ''}` : '') + ' · reserva: Google';
+}
 const rnd = () => Math.random();
 
 // ---------- scheduler (worker timers, survive background throttling) ----------
@@ -31,6 +42,38 @@ function every(ms, fn) {
   return id;
 }
 function cancel(id) { if (ticker) { delete tickFns[id]; ticker.postMessage({ clear: id }); } else clearInterval(tickFns[id]); }
+
+// ---------- page state: was the page able to measure? ----------
+// Separates real network failures from "the browser was in the background / frozen / closed".
+// Flags on every sample: 1 = page hidden (background, minimized, screen off), 2 = page not focused,
+// 4 = the system itself reports no network (navigator.onLine false), 8 = our own speed test was running.
+const PF = { HIDDEN: 1, UNFOCUSED: 2, OFFLINE: 4, OWNTEST: 8 };
+const ptl = []; // timeline of flag changes [{t, f}], last 2 h
+function pageFlags() {
+  return (document.visibilityState !== 'visible' ? PF.HIDDEN : 0) | (document.hasFocus() ? 0 : PF.UNFOCUSED)
+    | (navigator.onLine === false ? PF.OFFLINE : 0) | (typeof testing !== 'undefined' && testing ? PF.OWNTEST : 0);
+}
+function notePageFlags() {
+  const f = pageFlags(), last = ptl[ptl.length - 1];
+  if (!last || last.f !== f) { ptl.push({ t: now(), f }); const cut = now() - 7200_000; while (ptl.length > 1 && ptl[1].t < cut) ptl.shift(); }
+  return f;
+}
+function flagsAt(t) { let f = ptl.length ? ptl[0].f : pageFlags(); for (const x of ptl) { if (x.t > t) break; f = x.f; } return f; }
+const pageObj = f => ({ visible: !(f & PF.HIDDEN), focused: !(f & PF.UNFOCUSED), online: !(f & PF.OFFLINE) });
+// seconds spent in each state during [t0, t1]
+function pageSummary(t0, t1) {
+  const r = { visible_s: 0, hidden_s: 0, unfocused_s: 0, offline_s: 0, paused_s: Math.round(pausedSince(t0) / 1000) };
+  let f = flagsAt(t0), t = t0;
+  const add = (a, b) => { const d = Math.max(0, b - a) / 1000; if (f & PF.HIDDEN) r.hidden_s += d; else r.visible_s += d; if (f & PF.UNFOCUSED) r.unfocused_s += d; if (f & PF.OFFLINE) r.offline_s += d; };
+  for (const x of ptl) { if (x.t <= t0) continue; if (x.t >= t1) break; add(t, x.t); t = x.t; f = x.f; }
+  add(t, t1);
+  for (const k in r) r[k] = Math.round(r[k]);
+  return r;
+}
+function pageEvent(reason) {
+  const f = notePageFlags();
+  addRecord({ kind: 'heartbeat', event: 'page_state', reason, page: pageObj(f), loc: typeof freshLoc === 'function' ? freshLoc() : undefined });
+}
 
 // ---------- key storage ----------
 function idb() {
@@ -177,21 +220,21 @@ async function probe() {
   try { rtt = await timed(`${CF}/__down?bytes=0&_=${rnd()}`, { mode: 'no-cors' }); via = 'cf'; }
   catch (e) { try { await timed(`https://www.google.com/generate_204?_=${rnd()}`, { mode: 'no-cors' }); via = 'gg'; } catch (e2) {} }
   if (via) {
-    window_.push({ t: tProbe, rtt, via }); fails = 0; firstFail = null; lastOk = now();
+    window_.push({ t: tProbe, rtt, via, f: flagsAt(tProbe) }); fails = 0; firstFail = null; lastOk = now();
     if (lost) {
       const t = now();
-      addRecord({ ts: t, kind: 'service', event: 'data_restored', loc: locAt(t), lost_loc: lost.loc, net: netInfo(), down_ms: t - lost.at, paused_ms: pausedSince(lost.at) || undefined,
+      addRecord({ ts: t, kind: 'service', event: 'data_restored', loc: locAt(t), lost_loc: lost.loc, page: pageObj(flagsAt(t)), page_during: pageSummary(lost.at, t), net: netInfo(), down_ms: t - lost.at, paused_ms: pausedSince(lost.at) || undefined,
         track: trackSlice(lost.at, t, t), speed: speedStats(lost.at, t) }); // path driven while the connection was down
       log(`conexão restabelecida após ${Math.round((now() - lost.at) / 1000)} s`); lost = null;
       setTimeout(upload, 5000 + rnd() * 55_000); // spread the uploads of many devices recovering together
     }
     showState(true, rtt);
   } else {
-    window_.push({ t: tProbe, rtt: null, via: null }); fails++;
+    window_.push({ t: tProbe, rtt: null, via: null, f: flagsAt(tProbe) }); fails++;
     if (fails === 1) firstFail = tProbe;
     if (fails === 3 && !lost) {
       lost = { at: firstFail, loc: locAt(firstFail) }; // where it started, not where we were 10 s later
-      addRecord({ ts: lost.at, kind: 'service', event: 'data_lost', loc: lost.loc, net: netInfo(), since_ok_ms: lastOk ? lost.at - lastOk : null, speed: locAt(lost.at)?.spd });
+      addRecord({ ts: lost.at, kind: 'service', event: 'data_lost', loc: lost.loc, page: pageObj(flagsAt(lost.at)), net: netInfo(), since_ok_ms: lastOk ? lost.at - lastOk : null, speed: locAt(lost.at)?.spd });
       log('SEM CONEXÃO (Cloudflare e Google inacessíveis)');
     }
     if (fails >= 3) showState(false);
@@ -202,11 +245,11 @@ function minuteRecord() {
   if (!window_.length) return;
   const okR = window_.filter(x => x.via), rtts = okR.map(x => x.rtt).filter(x => x != null).sort((a, b) => a - b);
   const pct = p => rtts.length ? +rtts[Math.min(rtts.length - 1, Math.floor(rtts.length * p))].toFixed(1) : null;
-  const latency = { target: 'cloudflare', sent: window_.length, recv: okR.length, p50: pct(0.5), p95: pct(0.95), loss: +((1 - okR.length / window_.length) * 100).toFixed(1), via_google: okR.filter(x => x.via === 'gg').length };
+  const latency = { target: 'cloudflare', colo, sent: window_.length, recv: okR.length, p50: pct(0.5), p95: pct(0.95), loss: +((1 - okR.length / window_.length) * 100).toFixed(1), via_google: okR.filter(x => x.via === 'gg').length };
   const t0 = window_[0].t, t1 = window_[window_.length - 1].t;
-  const samples = window_.map(x => [x.t - t0, x.rtt == null ? null : +x.rtt.toFixed(1)]);
+  const samples = window_.map(x => { const v = [x.t - t0, x.rtt == null ? null : +x.rtt.toFixed(1)]; if (x.f) v.push(x.f); return v; });
   window_ = [];
-  addRecord({ ts: t0, kind: 'active', latency, samples, loc: locAt((t0 + t1) / 2), track: trackSlice(t0, t1, t0), speed: speedStats(t0, t1), net: netInfo(),
+  addRecord({ ts: t0, kind: 'active', latency, samples, page: pageSummary(t0, t1 + 5000), loc: locAt((t0 + t1) / 2), track: trackSlice(t0, t1, t0), speed: speedStats(t0, t1), net: netInfo(),
     stab: typeof stab !== 'undefined' && stab ? stab.session : undefined }); // during a continuous test the map counts that test's samples instead
   $('g-loss').textContent = f1(latency.loss);
 }
@@ -237,7 +280,7 @@ async function fullTest() {
     }
     const s = [...t].sort((a, b) => a - b);
     let jit = 0; for (let i = 1; i < t.length; i++) jit += Math.abs(t[i] - t[i - 1]);
-    rec.latency = { target: T.name, sent: 13, recv: 13 - lostN, p50: s.length ? +s[Math.floor(s.length / 2)].toFixed(1) : null, p95: s.length ? +s[Math.min(s.length - 1, Math.floor(s.length * 0.95))].toFixed(1) : null, jitter: t.length > 1 ? +(jit / (t.length - 1)).toFixed(1) : null, loss: +(lostN / 13 * 100).toFixed(1) };
+    rec.latency = { target: T.name, colo: T.name === 'cloudflare' ? colo : undefined, sent: 13, recv: 13 - lostN, p50: s.length ? +s[Math.floor(s.length / 2)].toFixed(1) : null, p95: s.length ? +s[Math.min(s.length - 1, Math.floor(s.length * 0.95))].toFixed(1) : null, jitter: t.length > 1 ? +(jit / (t.length - 1)).toFixed(1) : null, loss: +(lostN / 13 * 100).toFixed(1) };
     $('g-rtt').textContent = f1(rec.latency.p50); $('g-loss').textContent = f1(rec.latency.loss);
     if (lostN >= 11) throw new Error('servidor de teste inacessível');
 
@@ -280,9 +323,9 @@ async function fullTest() {
     log('teste falhou: ' + rec.error);
   } finally {
     const tEnd = now();
-    Object.assign(rec, { loc_end: locAt(tEnd), track: trackSlice(tStart, tEnd, tStart), speed: speedStats(tStart, tEnd) }); // ~13 s of test = ~70 m at 20 km/h
+    Object.assign(rec, { page: pageSummary(tStart, tEnd), loc_end: locAt(tEnd), track: trackSlice(tStart, tEnd, tStart), speed: speedStats(tStart, tEnd) }); // ~13 s of test = ~70 m at 20 km/h
     addRecord(rec);
-    lastSpeed = now(); testing = false; $('speed').disabled = false;
+    lastSpeed = now(); localStorage.setItem(LS.lastFull, String(lastSpeed)); nextFull = lastSpeed + (+$('every').value || 30) * 60_000; testing = false; $('speed').disabled = false;
   }
 }
 
@@ -294,7 +337,10 @@ function showState(up, rtt) {
   if (rtt != null) $('g-rtt').textContent = f1(rtt);
   const n = netInfo();
   $('i-net').textContent = n ? [n.type, n.eff].filter(Boolean).join(' · ') || 'desconhecida' : 'não informada pelo navegador';
+  const pf = pageFlags();
+  $('i-page').textContent = (pf & PF.HIDDEN ? 'em segundo plano' : pf & PF.UNFOCUSED ? 'visível, sem foco' : 'visível e em foco') + (pf & PF.OFFLINE ? ' · o sistema informa SEM REDE' : '');
   const w = warnFixed ? [warnFixed] : [];
+  if (/Android/i.test(navigator.userAgent) && (pf & PF.HIDDEN)) w.push('⚠ Android: com a página em segundo plano o sistema congela o navegador em poucos minutos. Para medir sem falhas, mantenha esta página na frente (modo quiosque).');
   if (n?.type === 'wifi') w.push('⚠ Aparelho no Wi-Fi: as medições não representam o 5G.');
   if (!wake && 'wakeLock' in navigator) w.push('⚠ A tela pode desligar e pausar as medições' + (AUTO ? ' (configure a tela sempre ligada no MDM).' : ': toque na tela.'));
   if (!loc) w.push('⚠ Sem localização: permita o acesso à localização para mapear as quedas.');
@@ -305,6 +351,11 @@ async function keepAwake() {
   $('i-wake').textContent = wake ? 'sim' : ('wakeLock' in navigator ? 'não' : 'não suportado');
 }
 document.addEventListener('click', keepAwake);
+for (const [tgt, ev] of [[document, 'visibilitychange'], [document, 'freeze'], [document, 'resume'], [window, 'online'], [window, 'offline'], [window, 'pageshow']])
+  tgt.addEventListener(ev, () => { if (cfg && keys) pageEvent(ev === 'visibilitychange' ? 'visibility_' + document.visibilityState : ev); });
+window.addEventListener('focus', notePageFlags); window.addEventListener('blur', notePageFlags);
+// closing / navigating away: the record is written synchronously to the local queue, sent on the next start
+window.addEventListener('pagehide', () => { if (cfg && keys) { addRecord({ kind: 'heartbeat', event: 'page_closed', page: pageObj(pageFlags()) }); localStorage.setItem(LS.alive, String(now())); } });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 for (const [id, key, def] of [['every', LS.every, '30'], ['target', LS.target, 'cloudflare'], ['note', LS.note, '']]) {
   $(id).value = localStorage.getItem(key) ?? def;
@@ -348,6 +399,8 @@ async function checkUpdate() {
   } catch (e) {}
 }
 
+const fdurShort = ms => ms < 120_000 ? Math.round(ms / 1000) + ' s' : ms < 7200_000 ? Math.round(ms / 60000) + ' min' : (ms / 3600_000).toFixed(1) + ' h';
+let nextFull = 0;
 async function start() {
   keys = keys || await idbGet('keys').catch(() => null);
   if (!keys) { localStorage.removeItem(LS.cfg); cfg = null; return showSetup(); }
@@ -358,19 +411,27 @@ async function start() {
     e => { $('i-loc').textContent = 'indisponível (' + e.message + ')'; }, { enableHighAccuracy: true, maximumAge: 0 });
   keepAwake();
   $('auto').hidden = !AUTO;
-  addRecord({ kind: 'heartbeat', event: 'start', net: netInfo(), auto: !!AUTO, vis: document.visibilityState });
+  const alive = +localStorage.getItem(LS.alive) || 0;
+  if (alive && now() - alive > 30_000) { // nothing ran in between: browser closed, page not open, device off...
+    addRecord({ ts: alive, kind: 'heartbeat', event: 'app_closed', closed_ms: now() - alive });
+    log(`coletor ficou fechado por ${fdurShort(now() - alive)} (sem medição nesse período)`);
+  }
+  notePageFlags();
+  addRecord({ kind: 'heartbeat', event: 'start', net: netInfo(), auto: !!AUTO, page: pageObj(pageFlags()) });
+  refreshColo(); every(30 * 60_000, refreshColo);
   log('coletor iniciado' + (AUTO ? ' (modo automático)' : ''));
   probe(); every(5000, probe);
   let lastMin = Math.floor(now() / 60000), lastTick = now();
-  lastSpeed = now(); // first automatic full test after one interval
+  // everything starts by itself: first full test ~20 s after opening, unless one ran in the last 10 min
+  nextFull = Math.max(now() + 20_000, (+localStorage.getItem(LS.lastFull) || 0) + 10 * 60_000);
   every(1000, async () => {
     const t = now();
     if (t - lastTick > 15_000) notePause(lastTick, t); // no tick for 15 s: the page was frozen, not measuring
-    lastTick = t;
+    lastTick = t; notePageFlags(); localStorage.setItem(LS.alive, String(t));
     const m = Math.floor(t / 60000);
     if (m !== lastMin) { lastMin = m; minuteRecord(); if (m % 5 === 0) addRecord({ kind: 'heartbeat', battery: await battery(), net: netInfo(), loc: freshLoc() }); }
     const ev = +$('every').value;
-    if (ev && now() - lastSpeed > ev * 60_000 && !lost) fullTest();
+    if (ev && !lost && !testing && now() >= nextFull) fullTest(); // automatic full tests (every N min; 0 = off)
   });
   setTimeout(upload, 3000); every(UPLOAD_MS, upload);
   checkUpdate(); every(30 * 60_000, checkUpdate);

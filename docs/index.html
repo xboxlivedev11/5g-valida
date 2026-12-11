@@ -43,7 +43,7 @@
 
   <div class="card">
     <h2>Teste contínuo · estabilidade</h2>
-    <p class="mut">Mede sem parar (até 4 vezes por segundo): mostra cada pico de latência, cada pacote perdido e cada queda, e opcionalmente a vazão segundo a segundo sob carga.</p>
+    <p class="mut">Começa sozinho ao abrir a página e mede sem parar (até 4 vezes por segundo) contra a Cloudflare: mostra cada pico de latência, cada pacote perdido e cada queda, e opcionalmente a vazão segundo a segundo sob carga. Cada medição registra se a página estava visível, para separar falha de rede de navegador em segundo plano.</p>
     <div class="row">
       <label class="inline">Duração <select id="st-dur"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="60">1 h</option><option value="480">8 h</option><option value="0">até parar</option></select></label>
       <label class="inline">Intervalo <select id="st-int"><option value="1000" selected>1 s</option><option value="500">0,5 s</option><option value="250">0,25 s</option></select></label>
@@ -58,6 +58,8 @@
 
   <ul class="info">
     <li>Aparelho: <b id="i-name"></b></li>
+    <li>Alvo dos pings e testes: <b id="i-target">Cloudflare</b></li>
+    <li>Página: <b id="i-page">–</b></li>
     <li>Rede: <b id="i-net">–</b></li>
     <li>Localização: <b id="i-loc">–</b></li>
     <li>Aguardando envio: <b id="i-queue">0</b> · último envio: <b id="i-sent">–</b> <button class="btn sm" id="send-now">Enviar agora</button></li>

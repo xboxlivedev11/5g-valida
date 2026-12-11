@@ -90,6 +90,26 @@ every per-second throughput value at its interpolated position (fixes worse than
 lost pings across minute records into one short drop (3+ consecutive), and draws each outage as the path driven.
 A probe minute recorded during a continuous test carries `stab` and is not counted twice.
 
+## Page state (network failure or browser?)
+
+Every web sample carries flags as a 3rd element (`[offset, rtt|null, flags]`, omitted when 0):
+1 = page hidden (background, minimized, screen off), 2 = page not focused, 4 = the system reports no network
+(`navigator.onLine` false), 8 = our own speed test was running. Minute records carry
+`page: {visible_s, hidden_s, unfocused_s, offline_s, paused_s}`; `data_lost` carries `page` at the start and
+`data_restored` carries `page_during`. Events: `page_state` (visibility, freeze/resume, online/offline, pageshow),
+`page_closed` (pagehide; the open stability minute is flushed), `app_closed` (written at the next start with
+`closed_ms`: nothing ran in between), `app_paused`. The dashboard marks outages that happened with the page in the
+background, offers "visible only" filters (outages, map: `/api/coverage?visible=1`) and lists collection gaps
+(`/api/gaps`). Android freezes background pages within minutes, so there the page must stay in front (kiosk);
+desktop browsers keep measuring in the background (worker timers).
+
+Ping and test target: Cloudflare `speed.cloudflare.com` (anycast, normally the nearest server; the server code,
+e.g. GRU, is read from `/cdn-cgi/trace` and stored as `latency.colo`; the IP in that reply is not kept), Google
+`generate_204` as fallback for reachability only.
+
+The collector starts everything when opened: continuous test (1 s), first full test after ~20 s (unless one ran in
+the last 10 min, then every 30 min), queue and uploads.
+
 ## Unattended collector (opened silently by the MDM)
 
 Link (dashboard *Dispositivos → Coletor web automático*): `index.html#token=<code>&name=<device>&auto=1[&int=1000][&up=30]`.

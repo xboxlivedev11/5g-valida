@@ -155,21 +155,21 @@ const VIEWS = {
       map = L.map('map', { center: [-23.9615, -46.292], zoom: 16, maxZoom: 21 });
       const base = {
         street: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 21, attribution: 'Esri' }),
-        sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 21, attribution: 'Esri, Maxar' }),
+        sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 21, attribution: 'Esri, Maxar' }),
       };
       const setBase = () => { Object.values(base).forEach(l => map.removeLayer(l)); base[$('m-base').value].addTo(map).bringToBack(); };
       gridLayer = L.layerGroup().addTo(map); dotLayer = L.layerGroup().addTo(map); outLayer = L.layerGroup().addTo(map);
       const opts = Object.entries(MAP_METRICS).map(([k, m]) => `<option value="${k}">${esc(m.label)}</option>`).join('');
       $('m-l1').innerHTML = opts; $('m-l2').innerHTML = '<option value="">nenhuma</option>' + opts;
-      for (const [id, def] of [['m-l1', 'rtt'], ['m-l2', 'loss'], ['m-base', 'street'], ['m-cell', '10']]) {
+      for (const [id, def] of [['m-l1', 'rtt'], ['m-l2', 'loss'], ['m-base', 'sat'], ['m-cell', '10']]) {
         $(id).value = localStorage.getItem('vm.' + id) ?? def;
         $(id).addEventListener('change', () => { localStorage.setItem('vm.' + id, $(id).value); id === 'm-base' ? setBase() : refresh(); });
       }
-      $('m-outages').addEventListener('change', refresh);
+      $('m-outages').addEventListener('change', refresh); $('m-vis').addEventListener('change', refresh);
       setBase();
     }
     setTimeout(() => map.invalidateSize(), 50);
-    const [cov, outs] = await Promise.all([api('GET', '/api/coverage?' + filt({ cell: $('m-cell').value })), api('GET', '/api/outages?' + filt())]);
+    const [cov, outs] = await Promise.all([api('GET', '/api/coverage?' + filt({ cell: $('m-cell').value, ...($('m-vis').checked ? { visible: 1 } : {}) })), api('GET', '/api/outages?' + filt())]);
     const k1 = $('m-l1').value, k2 = $('m-l2').value;
     const b1 = binsFor(k1, cov.cells), b2 = k2 ? binsFor(k2, cov.cells) : null;
     gridLayer.clearLayers(); dotLayer.clearLayers(); outLayer.clearLayers();
@@ -190,9 +190,10 @@ const VIEWS = {
     }
     if ($('m-outages').checked) for (const d of cov.drops || []) {
       L.marker([d.lat, d.lng], { icon: DROP_ICON, zIndexOffset: 900 }).addTo(outLayer)
-        .bindPopup(`<b>Queda curta</b><br>${esc(devName(d.device_id))}<br>${fdt(d.ts)}<br>${d.lost} pings seguidos sem resposta${d.ms != null ? ` (${fdur(d.ms)})` : ''}`);
+        .bindPopup(`<b>Queda curta</b><br>${esc(devName(d.device_id))}<br>${fdt(d.ts)}<br>${d.lost} pings seguidos sem resposta${d.ms != null ? ` (${fdur(d.ms)})` : ''}${d.page_hidden ? '<br><b>Página em segundo plano</b> durante a queda: pode ter sido o navegador/sistema' : '<br>Página visível durante a queda'}`);
     }
-    if ($('m-outages').checked) for (const o of outs) {
+    const outsShown = $('m-vis').checked ? outs.filter(o => pageCtx(o).ok) : outs;
+    if ($('m-outages').checked) for (const o of outsShown) {
       // moving devices: draw the path driven while the connection was down, from where it started to where it came back
       const path = (o.track || []).map(p => [p[1], p[2]]);
       if (o.lat != null) path.unshift([o.lat, o.lng]);
@@ -200,9 +201,9 @@ const VIEWS = {
       if (path.length > 1) L.polyline(path, { color: '#dc3c3d', weight: 4, opacity: 0.9, dashArray: '8 6' }).addTo(outLayer)
         .bindPopup(`<b>Trajeto durante a queda</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)} · ${fdur(o.duration_ms)}${o.speed ? `<br>Velocidade média ${fnum(o.speed.avg, 0)} km/h` : ''}`);
     }
-    if ($('m-outages').checked) for (const o of outs.filter(o => o.lat != null)) {
+    if ($('m-outages').checked) for (const o of outsShown.filter(o => o.lat != null)) {
       L.marker([o.lat, o.lng], { icon: OUT_ICON, zIndexOffset: 1000 }).addTo(outLayer)
-        .bindPopup(`<b>Queda de ${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)}<br>Duração: ${fdur(o.duration_ms)}`);
+        .bindPopup(`<b>Queda de ${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</b><br>${esc(devName(o.device_id))}<br>${fdt(o.start)}<br>Duração: ${fdur(o.duration_ms)}<br>Página: ${esc(pageCtx(o).text)}`);
     }
     $('m-legend').innerHTML = legendHtml(k1, b1, RAMP1, 'sq') + (k2 ? legendHtml(k2, b2, RAMP2, 'dot') : '')
       + `<div class="lg"><span class="sw sq none"></span>sem medição desta métrica</div>`
@@ -210,7 +211,14 @@ const VIEWS = {
     if (bounds.length && !VIEWS.map.fitted) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 19 }); VIEWS.map.fitted = true; }
   },
 
-  async outages() { $('out-table').innerHTML = outTable(await api('GET', '/api/outages?' + filt())); },
+  async outages() {
+    if (!VIEWS.outages.wired) { VIEWS.outages.wired = true; $('out-vis').addEventListener('change', refresh); }
+    const [outs, gaps] = await Promise.all([api('GET', '/api/outages?' + filt()), api('GET', '/api/gaps?' + filt())]);
+    $('out-table').innerHTML = outTable(outs);
+    const EV = { app_closed: 'coletor fechado / página não aberta', app_paused: 'app pausado pelo sistema', page_closed: 'página fechada', page_state: 'mudança de estado da página' };
+    const RS = { visibility_hidden: 'foi para segundo plano', visibility_visible: 'voltou para a frente', freeze: 'congelada pelo sistema', resume: 'descongelada', online: 'sistema voltou a ter rede', offline: 'sistema ficou sem rede', pageshow: 'página aberta' };
+    $('gap-table').innerHTML = table(['Quando', 'Dispositivo', 'O que aconteceu', 'Duração'], gaps.map(g => `<tr><td>${fdt(g.ts)}</td><td>${esc(devName(g.device_id))}</td><td>${esc(EV[g.event] || g.event)}${g.reason ? ': ' + esc(RS[g.reason] || g.reason) : ''}</td><td>${g.ms != null ? fdur(g.ms) : '–'}</td></tr>`));
+  },
 
   async devices() {
     await loadDevices();
@@ -279,11 +287,11 @@ const VIEWS = {
     }
     const list = [...sessions.values()].sort((a, b) => b.start - a.start);
     VIEWS.stability.list = list;
-    $('st-table').innerHTML = table(['Início', 'Dispositivo', 'Duração', 'Intervalo', 'Carga', 'Amostras', 'Perda %', 'Quedas', 'Maior lacuna', 'p50 ms', 'p95 ms', 'Máx ms', 'Jitter ms', 'Vazão média', ''],
+    $('st-table').innerHTML = table(['Início', 'Dispositivo', 'Duração', 'Intervalo', 'Carga', 'Amostras', 'Perda %', 'Perda % c/ página visível', 'Em 2º plano', 'Quedas', 'Maior lacuna', 'p50 ms', 'p95 ms', 'Máx ms', 'Jitter ms', 'Vazão média', ''],
       list.map((s, i) => {
         const st = s.summary?.stats || sessionStats(s);
         return `<tr><td>${fdt(s.start)}</td><td>${esc(devName(s.device_id))}</td><td>${s.summary ? fdur(s.summary.duration_s * 1000) : '<span class="bad">sem encerramento</span>'}</td><td>${s.interval} ms</td><td>${esc(s.load === 'down' ? 'download' : s.load === 'up' ? 'upload' : '–')}</td>
-          <td class="num">${st.n}</td><td class="num">${fnum(st.loss)}</td><td class="num">${st.drops}</td><td class="num">${fnum(st.longestGapMs / 1000)} s</td><td class="num">${fnum(st.p50)}</td><td class="num">${fnum(st.p95)}</td><td class="num">${fnum(st.max)}</td><td class="num">${fnum(st.jitter)}</td><td class="num">${st.dlAvg != null ? fnum(st.dlAvg) + ' Mbps' : '–'}</td>
+          <td class="num">${st.n}</td><td class="num">${fnum(st.loss)}</td><td class="num">${fnum(st.lossVisible)}</td><td class="num">${st.hiddenS != null ? fdur(st.hiddenS * 1000) : '–'}</td><td class="num">${st.drops}</td><td class="num">${fnum(st.longestGapMs / 1000)} s</td><td class="num">${fnum(st.p50)}</td><td class="num">${fnum(st.p95)}</td><td class="num">${fnum(st.max)}</td><td class="num">${fnum(st.jitter)}</td><td class="num">${st.dlAvg != null ? fnum(st.dlAvg) + ' Mbps' : '–'}</td>
           <td><button class="btn sm" data-st="${i}">Ver gráfico</button></td></tr>`;
       }));
     document.querySelectorAll('[data-st]').forEach(b => b.addEventListener('click', () => showSession(VIEWS.stability.list[+b.dataset.st])));
@@ -293,7 +301,7 @@ const VIEWS = {
 function sessionSamples(s) {
   const samples = [], mbps = [], pauses = [];
   for (const c of s.chunks.slice().sort((a, b) => a.ts - b.ts)) {
-    for (const [dt, rtt] of c.data.samples || []) samples.push({ t: c.ts + dt, rtt });
+    for (const [dt, rtt, f] of c.data.samples || []) samples.push({ t: c.ts + dt, rtt, f: f || 0 });
     (c.data.mbps || []).forEach((v, i) => mbps.push({ t: c.ts + (i + 1) * 1000, v }));
     for (const [dt, dur] of c.data.pauses || []) pauses.push([c.ts + dt, c.ts + dt + dur]);
   }
@@ -308,18 +316,30 @@ function showSession(s) {
   $('st-detail').hidden = false;
   $('st-title').textContent = `${devName(s.device_id)} · ${fdt(s.start)} · intervalo ${s.interval} ms`;
   const lat = TSChart.create($('st-lat'), { unit: 'ms', label: 'Latência até a Cloudflare', height: 220, gapMs: s.interval * 4 });
-  lat.set(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt })), samples.filter(x => x.rtt == null).map(x => x.t), pauses);
+  lat.set(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt })), samples.filter(x => x.rtt == null).map(x => x.t), pauses, TSChart.hiddenRanges(samples, s.interval));
   stCharts.push(lat);
   $('st-tp').hidden = !mbps.length;
-  if (mbps.length) { const tp = TSChart.create($('st-tp'), { unit: 'Mbps', losses: false, label: s.load === 'up' ? 'Vazão de upload por segundo' : 'Vazão de download por segundo', height: 180, gapMs: 4000 }); tp.set(mbps, [], pauses); stCharts.push(tp); }
-  $('st-detail').scrollIntoView({ behavior: 'smooth' });
+  if (mbps.length) { const tp = TSChart.create($('st-tp'), { unit: 'Mbps', losses: false, label: s.load === 'up' ? 'Vazão de upload por segundo' : 'Vazão de download por segundo', height: 180, gapMs: 4000 }); tp.set(mbps, [], pauses, TSChart.hiddenRanges(samples, s.interval)); stCharts.push(tp); }
+  $('st-detail').scrollIntoView({ behavior: 'smooth' }); setTimeout(() => { $('st-table').scrollLeft = 0; }, 400);
 }
 
+// Page context of an outage: was the collector page in the foreground? (web collector only; native apps have none)
+function pageCtx(o) {
+  const p = o.page, d = o.page_during;
+  if (!p && !d) return { ok: true, text: '–' };
+  const parts = [];
+  const hidden = (p && p.visible === false) || (d && d.hidden_s > 0), paused = d && d.paused_s > 0;
+  parts.push(hidden ? 'em segundo plano' + (d && d.hidden_s ? ` (${fdur(d.hidden_s * 1000)})` : '') : 'visível');
+  if (paused) parts.push(`app pausado ${fdur(d.paused_s * 1000)}`);
+  if ((p && p.online === false) || (d && d.offline_s > 0)) parts.push('sistema sem rede');
+  return { ok: !hidden && !paused, text: parts.join(' · ') };
+}
 function outTable(outs) {
-  return table(['Início', 'Fim', 'Duração', 'Tipo', 'Dispositivo', 'Última célula', 'Local'], outs.map(o => {
+  if ($('out-vis')?.checked) outs = outs.filter(o => pageCtx(o).ok);
+  return table(['Início', 'Fim', 'Duração', 'Tipo', 'Página do coletor', 'Dispositivo', 'Última célula', 'Local'], outs.map(o => {
     const c = o.last_cell;
     return `<tr><td>${fdt(o.start)}</td><td>${o.end ? fdt(o.end) : '<span class="bad">em andamento</span>'}</td><td>${fdur(o.duration_ms)}</td>
-      <td>${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</td><td>${esc(o.device || o.device_id)}</td>
+      <td>${esc(o.type === 'service' ? 'rádio' : o.type === 'data' ? 'dados' : o.type)}</td><td class="${pageCtx(o).ok ? '' : 'warnc'}">${esc(pageCtx(o).text)}</td><td>${esc(o.device || o.device_id)}</td>
       <td>${c ? `${esc(c.rat ?? '')} PCI ${esc(c.pci ?? '–')} ${c.rsrp != null ? fnum(c.rsrp) + ' dBm' : ''}` : '–'}</td>
       <td>${o.lat != null ? `${fnum(o.lat, 5)}, ${fnum(o.lng, 5)}` : '–'}</td></tr>`;
   }));

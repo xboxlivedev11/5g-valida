@@ -10,15 +10,15 @@ const ST_CF = 'https://speed.cloudflare.com';
 $('st-load').addEventListener('change', () => { $('st-loadwarn').hidden = !$('st-load').value; });
 $('st-go').addEventListener('click', () => (stab ? stabStop('parado pelo usuário') : stabStart()));
 
-// "until stopped" sessions survive reloads/reboots: the settings are remembered and a new session starts on load.
-// Unattended mode (#auto=1) always runs one, without load.
+// Opening the page starts a continuous test "until stopped" by itself (last used interval/load, default 1 s without load).
+// Stopping it lasts until the page is opened again.
 function stabResume() {
   const saved = JSON.parse(localStorage.getItem(LS.stab) || 'null');
-  const p = AUTO ? { int: AUTO.int, load: '', dur: 0 } : saved;
-  if (!p || stab) return;
+  const p = AUTO ? { int: AUTO.int, load: '', dur: 0 } : (saved || { int: 1000, load: '', dur: 0 });
+  if (stab) return;
   $('st-int').value = String(p.int); $('st-load').value = p.load || ''; $('st-dur').value = String(p.dur);
   if ($('st-int').value !== String(p.int)) $('st-int').value = '1000';
-  log(AUTO ? 'teste contínuo automático' : 'retomando teste contínuo "até parar"');
+  log('teste contínuo iniciado automaticamente');
   stabStart();
 }
 
@@ -62,8 +62,8 @@ pauseHooks.push((from, to) => {
 });
 function stabSample(s, t, rtt) {
   if (s.pauses.some(([a, b]) => t >= a && t <= b)) return;
-  const v = rtt == null ? null : Math.round(rtt * 10) / 10;
-  s.samples.push({ t, rtt: v }); s.chunk.s.push([t - s.chunk.start, v]);
+  const v = rtt == null ? null : Math.round(rtt * 10) / 10, f = flagsAt(t); // page state when the ping was sent
+  s.samples.push({ t, rtt: v, f }); s.chunk.s.push(f ? [t - s.chunk.start, v, f] : [t - s.chunk.start, v]);
 }
 
 async function stabDown(s) {
@@ -105,11 +105,12 @@ function stabSecond() {
 function stabFlush(s) {
   const c = s.chunk; if (!c.s.length && !c.m.length) return;
   c.s.sort((a, b) => a[0] - b[0]);
-  const st = TSChart.stats(c.s.map(([dt, rtt]) => ({ t: c.start + dt, rtt })), s.intervalMs, c.m);
+  const st = TSChart.stats(c.s.map(([dt, rtt, f]) => ({ t: c.start + dt, rtt, f })), s.intervalMs, c.m);
   addRecord({
     ts: c.start, kind: 'active', test: 'stability', session: s.session, chunk: c.idx, interval_ms: s.intervalMs, load: s.load || null,
     samples: c.s, mbps: s.load ? c.m : undefined, pauses: c.p.length ? c.p : undefined, // pauses: [offset ms, duration ms] when the OS froze the page       // raw evidence: [offset ms, rtt ms | null], Mbps per second
-    latency: { target: 'cloudflare', sent: st.n, recv: st.n - st.lost, p50: st.p50, p95: st.p95, max: st.max, jitter: st.jitter, loss: st.loss },
+    page: pageSummary(c.start, now()), // seconds visible / hidden / unfocused / offline / paused in this minute
+    latency: { target: 'cloudflare', colo, loss_visible: st.lossVisible, sent: st.n, recv: st.n - st.lost, p50: st.p50, p95: st.p95, max: st.max, jitter: st.jitter, loss: st.loss },
     throughput: s.load ? { target: 'cloudflare', [s.load === 'down' ? 'dl' : 'ul']: st.dlAvg, min: st.dlMin, secs: c.m.length } : undefined,
     loc: locAt(c.start + 30_000) || freshLoc(), net: netInfo(),
     track: trackSlice(c.start, now(), c.start), speed: speedStats(c.start, now()), // where each sample was taken (moving devices)
@@ -140,18 +141,21 @@ function decimate(pts, max = 2000) {
   for (let i = 0; i < pts.length; i += k) { let w = pts[i]; for (let j = i + 1; j < Math.min(i + k, pts.length); j++) if (pts[j].v > w.v) w = pts[j]; out.push(w); }
   return out;
 }
+const fmtS = sec => sec < 120 ? Math.round(sec) + ' s' : sec < 7200 ? Math.round(sec / 60) + ' min' : (sec / 3600).toFixed(1) + ' h';
 function stabRender(s) {
   const samples = s.samples.slice().sort((a, b) => a.t - b.t);
   const st = TSChart.stats(samples, s.intervalMs, s.mbps.map(m => m.v));
   const el = Math.round((now() - s.start) / 1000);
   const cells = [
     [`${Math.floor(el / 60)}:${String(el % 60).padStart(2, '0')}`, 'tempo'], [st.n, 'amostras'], [`${f1(st.loss)}%`, 'perda'],
-    [st.drops, 'quedas (≥3 seguidas)'], [st.longestGapMs ? (st.longestGapMs / 1000).toFixed(1) + ' s' : '0 s', 'maior lacuna sem resposta'],
+    [st.drops, 'quedas (≥3 seguidas)'], [st.lossVisible == null ? '–' : f1(st.lossVisible) + '%', 'perda c/ página visível'], [fmtS(st.hiddenS), 'tempo em 2º plano'], [st.longestGapMs ? (st.longestGapMs / 1000).toFixed(1) + ' s' : '0 s', 'maior lacuna sem resposta'],
     [f1(st.p50), 'latência p50 ms'], [f1(st.p95), 'p95 ms'], [f1(st.p99), 'p99 ms'], [f1(st.max), 'máx ms'], [f1(st.jitter), 'jitter ms'],
   ];
   if (s.load) cells.push([f1(st.dlAvg), `${s.load === 'down' ? '↓' : '↑'} média Mbps`], [f1(st.dlMin), 'mín Mbps']);
   $('st-stats').innerHTML = cells.map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`).join('');
-  s.latChart.set(decimate(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt }))), samples.filter(x => x.rtt == null).map(x => x.t), s.pauses);
-  if (s.tpChart) s.tpChart.set(decimate(s.mbps), [], s.pauses);
+  s.latChart.set(decimate(samples.filter(x => x.rtt != null).map(x => ({ t: x.t, v: x.rtt }))), samples.filter(x => x.rtt == null).map(x => x.t), s.pauses, TSChart.hiddenRanges(samples, s.intervalMs));
+  if (s.tpChart) s.tpChart.set(decimate(s.mbps), [], s.pauses, TSChart.hiddenRanges(samples, s.intervalMs));
 }
 document.addEventListener('visibilitychange', () => { if (stab && document.visibilityState === 'visible') stabRender(stab); });
+// page closing / navigating away: save the open minute and close the session, written synchronously to the local queue
+window.addEventListener('pagehide', () => { if (stab) stabStop('página fechada'); });

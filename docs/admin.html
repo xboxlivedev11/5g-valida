@@ -59,8 +59,9 @@
         <label>Camada 1 (quadrado) <select id="m-l1"></select></label>
         <label>Camada 2 (ponto) <select id="m-l2"></select></label>
         <label>Quadrícula <select id="m-cell"><option>5</option><option>10</option><option>20</option><option>50</option></select> m</label>
-        <label>Fundo <select id="m-base"><option value="street">Mapa</option><option value="sat">Satélite</option></select></label>
+        <label>Fundo <select id="m-base"><option value="sat">Satélite</option><option value="street">Mapa de ruas</option></select></label>
         <label><input type="checkbox" id="m-outages" checked> Mostrar quedas</label>
+        <label title="Descarta o que foi medido com a página do coletor em segundo plano ou pausada: sobra só o que pode ser atribuído à rede"><input type="checkbox" id="m-vis"> Só com a página visível</label>
       </div>
       <div class="legendbox" id="m-legend"></div>
       <div id="map"></div>
@@ -69,7 +70,11 @@
 
     <section id="v-outages" hidden>
       <p class="note">Uma queda vai do evento <i>perdido</i> até o <i>restabelecido</i> do mesmo dispositivo. <b>rádio</b> = sem serviço de rede; <b>dados</b> = com sinal, mas sem tráfego até o servidor.</p>
+      <label><input type="checkbox" id="out-vis"> Mostrar só quedas com a página do coletor visível o tempo todo (descarta o que pode ter sido o navegador ou o sistema)</label>
       <div class="tw" id="out-table"></div>
+      <h2>Períodos sem coleta e mudanças da página</h2>
+      <p class="note">Não são falhas de rede: o coletor estava fechado, a página foi para segundo plano ou o sistema a congelou. Use para não confundir com queda.</p>
+      <div class="tw" id="gap-table"></div>
     </section>
 
     <section id="v-stability" hidden>

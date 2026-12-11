@@ -34,6 +34,30 @@ pub fn routes() -> Router<AppState> {
         .route("/api/ledger/verify", post(verify_ledger))
         .route("/api/enroll-token", get(enroll_token))
         .route("/api/stability", get(stability))
+        .route("/api/gaps", get(gaps))
+}
+
+/// Periods without collection: browser/page closed (app_closed), page frozen by the OS (app_paused), page closed (page_closed).
+/// These are not network failures; listed so they are never mistaken for one.
+async fn gaps(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) -> ApiResult<Json<Value>> {
+    let v = st
+        .db
+        .call(move |c| {
+            let f = Filter { kind: Some("heartbeat".into()), rat: None, ..f };
+            let (w, p) = f.sql("event IN ('app_closed', 'app_paused', 'page_closed', 'page_state')");
+            let mut q = c.prepare(&format!("SELECT device_id, ts, event, data FROM records WHERE {w} ORDER BY ts DESC LIMIT 5000"))?;
+            let rows = q.query_map(params_from_iter(p), |r| {
+                let d: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null);
+                Ok(json!({
+                    "device_id": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "event": r.get::<_, String>(2)?,
+                    "ms": d.get("closed_ms").or(d.get("paused_ms")).cloned().unwrap_or(Value::Null),
+                    "reason": d.get("reason").cloned().unwrap_or(Value::Null), "page": d.get("page").cloned().unwrap_or(Value::Null),
+                }))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
 }
 
 /// Continuous-test records (start / per-minute chunks with raw samples / summary) in the window.
@@ -71,6 +95,8 @@ struct Filter {
     rat: Option<String>,
     limit: Option<i64>,
     cell: Option<f64>,
+    /// coverage: 1 = only samples taken with the page visible (drops what the browser/OS may have caused)
+    visible: Option<u8>,
 }
 
 impl Filter {
@@ -300,6 +326,7 @@ impl Track {
 
 async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) -> ApiResult<Json<Value>> {
     let cell_m = f.cell.unwrap_or(10.0).clamp(2.0, 500.0);
+    let only_visible = f.visible == Some(1);
     let v = st
         .db
         .call(move |c| {
@@ -336,12 +363,12 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
             };
             let mut drop_pts: Vec<Value> = vec![];
             // runs of lost pings per device+session, carried across the per-minute records (a drop can straddle two minutes)
-            struct Run { t0: i64, last: i64, lat: f64, lng: f64, n: u32 }
+            struct Run { t0: i64, last: i64, lat: f64, lng: f64, n: u32, hidden: bool }
             let mut runs: HashMap<String, Run> = HashMap::new();
             let mut finish = |grid: &mut HashMap<(i64, i64), B>, dev: &str, r: Run, end: Option<i64>| {
                 if r.n >= 3 {
                     grid.entry(key(r.lat, r.lng)).or_default().drops += 1;
-                    drop_pts.push(json!({ "lat": r.lat, "lng": r.lng, "ts": r.t0, "device_id": dev, "lost": r.n, "ms": end.map(|e| e - r.t0) }));
+                    drop_pts.push(json!({ "lat": r.lat, "lng": r.lng, "ts": r.t0, "device_id": dev, "lost": r.n, "ms": end.map(|e| e - r.t0), "page_hidden": r.hidden }));
                 }
             };
             let mut rows = q.query(params_from_iter(p))?;
@@ -364,6 +391,8 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                             let Some(s) = s.as_array() else { continue };
                             let t = ts + s.first().and_then(Value::as_f64).unwrap_or(0.0) as i64;
                             let rtt = s.get(1).and_then(Value::as_f64);
+                            let flags = s.get(2).and_then(Value::as_u64).unwrap_or(0);
+                            if only_visible && flags & 1 != 0 { continue; } // page hidden: possibly the browser, not the network
                             let (la, ln, sp) = trk.at(t).unwrap_or((lat, lng, None));
                             let b = grid.entry(key(la, ln)).or_default();
                             b.pings += 1;
@@ -375,10 +404,10 @@ async fn coverage(State(st): State<AppState>, _u: User, Query(f): Query<Filter>)
                                 None => {
                                     b.lost += 1;
                                     match runs.get_mut(&rk) {
-                                        Some(r) if t - r.last <= gap => { r.n += 1; r.last = t; }
+                                        Some(r) if t - r.last <= gap => { r.n += 1; r.last = t; r.hidden |= flags & 1 != 0; }
                                         _ => {
                                             if let Some(r) = runs.remove(&rk) { finish(&mut grid, &dev, r, None); }
-                                            runs.insert(rk.clone(), Run { t0: t, last: t, lat: la, lng: ln, n: 1 });
+                                            runs.insert(rk.clone(), Run { t0: t, last: t, lat: la, lng: ln, n: 1, hidden: flags & 1 != 0 });
                                         }
                                     }
                                 }
@@ -498,6 +527,7 @@ async fn outages(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) 
                     open.entry((dev.clone(), what.to_string())).or_insert(json!({
                         "device_id": dev, "device": name, "type": what, "start": ts, "lat": lat, "lng": lng,
                         "last_cell": data.get("last_cell").cloned().unwrap_or(Value::Null),
+                        "page": data.get("page").cloned().unwrap_or(Value::Null), // page visible/focused/online when it started
                     }));
                 } else if let Some(what) = ev.strip_suffix("_restored") {
                     if let Some(mut o) = open.remove(&(dev.clone(), what.to_string())) {
@@ -509,6 +539,7 @@ async fn outages(State(st): State<AppState>, _u: User, Query(f): Query<Filter>) 
                         o["end_lng"] = json!(lng);
                         if let Some(t) = data.get("track") { o["track"] = t.clone(); o["track_base"] = json!(ts); } // track offsets are relative to the record ts
                         if let Some(sp) = data.get("speed") { o["speed"] = sp.clone(); }
+                        if let Some(pd) = data.get("page_during") { o["page_during"] = pd.clone(); } // seconds hidden/offline/paused during it
                         out.push(o);
                     }
                 }

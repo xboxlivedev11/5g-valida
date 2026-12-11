@@ -6,7 +6,7 @@
 // Pauses (page frozen/hidden by the OS: no measurement possible) are shaded gray and break the line:
 // a pause is never drawn as network loss.
 window.TSChart = (() => {
-  const th = { surface: '#ffffff', text: '#191919', text2: '#666666', grid: '#ececec', series: '#257de0', crit: '#dc3c3d', pause: '#e4e4e4' };
+  const th = { surface: '#ffffff', text: '#191919', text2: '#666666', grid: '#ececec', series: '#257de0', crit: '#dc3c3d', pause: '#e4e4e4', hidden: '#f3eedd' };
   const fmtT = t => new Date(t).toLocaleTimeString('pt-BR');
 
   function niceMax(v) { if (!(v > 0)) return 1; const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= v); }
@@ -21,9 +21,10 @@ window.TSChart = (() => {
     const key = document.createElement('div');
     key.style.cssText = `font:12px system-ui,sans-serif;color:${th.text2};margin-top:4px`;
     key.innerHTML = opts.losses === false ? opts.label : `${opts.label} · <span style="display:inline-block;width:3px;height:10px;background:${th.crit};vertical-align:middle;margin:0 3px 0 6px"></span>perda / sem resposta`;
-    key.innerHTML += ` · <span style="display:inline-block;width:14px;height:10px;background:${th.pause};vertical-align:middle;margin:0 3px 0 6px"></span>app pausado (sem medição)`;
+    key.innerHTML += ` · <span style="display:inline-block;width:14px;height:10px;background:${th.pause};vertical-align:middle;margin:0 3px 0 6px"></span>app pausado (sem medição)`
+      + ` · <span style="display:inline-block;width:14px;height:10px;background:${th.hidden};vertical-align:middle;margin:0 3px 0 6px"></span>página em segundo plano`;
     el.append(cv, tip, key);
-    let pts = [], losses = [], pauses = [], geo = null;
+    let pts = [], losses = [], pauses = [], hidden = [], geo = null;
 
     function draw() {
       const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
@@ -38,7 +39,9 @@ window.TSChart = (() => {
       const vals = pts.map(p => p.v);
       const vmax = niceMax(Math.max(...vals, 0) * 1.1);
       const x = t => L + (t - t0) / (t1 - t0) * pw, y = v => T + ph - v / vmax * ph;
-      // pauses first (underneath everything)
+      // background-page periods, then pauses (underneath everything)
+      g.fillStyle = th.hidden;
+      for (const [a, b] of hidden) { const xa = Math.max(L, x(a)), xb = Math.min(L + pw, x(b)); if (xb > xa) g.fillRect(xa, T, Math.max(1, xb - xa), ph); }
       g.fillStyle = th.pause;
       for (const [a, b] of pauses) { const xa = Math.max(L, x(a)), xb = Math.min(L + pw, x(b)); if (xb > xa) g.fillRect(xa, T, Math.max(1, xb - xa), ph); }
       // recessive grid + y labels
@@ -85,9 +88,18 @@ window.TSChart = (() => {
     const ro = new ResizeObserver(draw); ro.observe(cv);
 
     return {
-      set(points, lossTimes, pauseRanges) { pts = points; losses = lossTimes || []; pauses = pauseRanges || []; draw(); },
+      set(points, lossTimes, pauseRanges, hiddenRanges) { pts = points; losses = lossTimes || []; pauses = pauseRanges || []; hidden = hiddenRanges || []; draw(); },
       destroy() { ro.disconnect(); el.innerHTML = ''; },
     };
+  }
+
+  /** Periods where the page was hidden, from per-sample flags (bit 1). */
+  function hiddenRanges(samples, intervalMs) {
+    const out = []; let cur = null;
+    for (const s of samples) {
+      if (s.f & 1) { if (cur && s.t - cur[1] <= intervalMs * 3) cur[1] = s.t; else { cur = [s.t, s.t]; out.push(cur); } }
+    }
+    return out.map(([a, b]) => [a - intervalMs / 2, b + intervalMs / 2]);
   }
 
   /** Stability statistics from 1-per-interval samples [{t, rtt|null}] (+ optional per-second Mbps). */
@@ -104,8 +116,10 @@ window.TSChart = (() => {
       n: samples.length, lost: samples.length - ok.length, loss: samples.length ? (samples.length - ok.length) / samples.length * 100 : null,
       p50: q(0.5), p95: q(0.95), p99: q(0.99), max: sorted.length ? sorted[sorted.length - 1] : null, min: sorted[0] ?? null,
       jitter: jn ? jit / jn : null, drops, longestGapMs: maxRun * intervalMs,
+      lossVisible: (() => { const v = samples.filter(s => !(s.f & 1)); return v.length ? v.filter(s => s.rtt == null).length / v.length * 100 : null; })(),
+      hiddenS: samples.filter(s => s.f & 1).length * intervalMs / 1000,
       dlAvg: m.length ? m.reduce((a, b) => a + b, 0) / m.length : null, dlMin: m.length ? Math.min(...m) : null,
     };
   }
-  return { create, stats };
+  return { create, stats, hiddenRanges };
 })();
